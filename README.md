@@ -41,15 +41,15 @@ fn main() -> std::io::Result<()> {
 
 | | |
 |---|---|
-| `Window::open()`, `Window::builder()` | Enter the alternate screen. Builder options: `scale` (default 2), `max_fps` (default 60), `continuous` (default true), `show_fps`, `background`. |
+| `Window::open()`, `Window::builder()` | Enter the alternate screen, until the window is dropped. Builder options: `scale` (default 2), `max_fps` (default 60), `continuous` (default true), `show_fps`, `background`. |
 | `next_event()` | Waits for `Event::Redraw` (time to draw a frame), `Key` (press, repeat, release), `Mouse` (canvas pixel position), `Resize`, `Focus` or `Dialog`. `None` after ctrl+c. |
 | `set_continuous(false)`, `request_redraw()` | Redraw only when asked, and use no CPU while waiting for input. |
 | `size()`, `pixels()` | Canvas size and `0x00RRGGBB` pixels, kept between frames. |
 | `is_key_down(key)`, `mouse_pos()` | Polled input state. |
-| `text(col, row, text)` | Text over the canvas for the next frame, styled with `Text`. |
+| `text(col, row, text)`, `cells()` | Text over the canvas for the next frame, styled with `Text`, and the terminal size in cells. |
 | `dialog(message)` | OK / Cancel dialog, answered with `Event::Dialog { ok }`. |
 | `present()` | Show the frame drawn on `Event::Redraw`. |
-| `set_scale`, `set_show_fps`, `cells` | Dropping the window restores the terminal. |
+| `set_scale(scale)`, `set_show_fps(show)` | Change the pixel size or toggle the frame rate counter. |
 
 ## Examples
 
