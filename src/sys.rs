@@ -84,6 +84,14 @@ impl Tty {
 
     /// Waits until input is available, returning false on timeout or a signal.
     pub(crate) fn wait_readable(&self, timeout: Duration) -> io::Result<bool> {
+        match self.wait(timeout) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(false),
+            result => result,
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn wait(&self, timeout: Duration) -> io::Result<bool> {
         let mut fds = libc::pollfd {
             fd: self.fd(),
             events: libc::POLLIN,
@@ -92,12 +100,34 @@ impl Tty {
         let ms = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
         // SAFETY: `fds` is a single valid pollfd.
         let ret = unsafe { libc::poll(&raw mut fds, 1, ms) };
-        if ret < 0 {
-            let err = io::Error::last_os_error();
-            if err.kind() != io::ErrorKind::Interrupted {
-                return Err(err);
-            }
+        check(ret)?;
+        Ok(ret > 0)
+    }
+
+    /// Waits with `select`, as `poll` on macOS does not support devices such
+    /// as the terminal: it reports them as always readable.
+    #[cfg(target_os = "macos")]
+    fn wait(&self, timeout: Duration) -> io::Result<bool> {
+        let fd = self.fd();
+        if fd as usize >= libc::FD_SETSIZE {
+            return Err(io::Error::other(format!(
+                "the terminal's file descriptor ({fd}) is too large for select"
+            )));
         }
+        // SAFETY: all zeros is a valid, empty fd_set.
+        let mut set: libc::fd_set = unsafe { std::mem::zeroed() };
+        // SAFETY: `fd` is within the set, as checked above.
+        unsafe { libc::FD_SET(fd, &raw mut set) };
+        // Long timeouts are invalid for select, and callers wait again anyway.
+        let micros = timeout.min(Duration::from_hours(24)).as_micros();
+        let mut tv = libc::timeval {
+            tv_sec: (micros / 1_000_000) as libc::time_t,
+            tv_usec: (micros % 1_000_000) as libc::suseconds_t,
+        };
+        let null = std::ptr::null_mut();
+        // SAFETY: the set and the timeval are valid for the call.
+        let ret = unsafe { libc::select(fd + 1, &raw mut set, null, null, &raw mut tv) };
+        check(ret)?;
         Ok(ret > 0)
     }
 
