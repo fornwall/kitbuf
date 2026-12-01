@@ -25,6 +25,8 @@ const EMBER: Color = [0.3, 0.06, 0.0];
 const FAR_CITY: u32 = rgb(14, 12, 30);
 const NEAR_CITY: u32 = rgb(5, 5, 11);
 const WINDOW: u32 = rgb(190, 140, 70);
+/// Seconds of simulation per update. Fixed, so the show looks and runs the same at any frame rate.
+const STEP: f32 = 1.0 / 60.0;
 
 /// A xorshift pseudo random number generator.
 struct Rng(u64);
@@ -126,7 +128,7 @@ impl Particle {
         self.age += dt;
     }
 
-    /// A spark falling off somewhere along the path since the last frame.
+    /// A spark falling off somewhere along the path since the last step.
     fn spark(&self, from: Vec2, rng: &mut Rng, life: f32) -> Self {
         let (dx, dy) = (self.x - from.0, self.y - from.1);
         let s = rng.range(0.0, 1.0);
@@ -137,7 +139,7 @@ impl Particle {
         Self::new(Kind::Spark, at, vel, colors, life * rng.range(0.5, 1.0))
     }
 
-    /// Adds the path since the last frame to the light, so fast particles leave unbroken streaks.
+    /// Adds the path since the last step to the light, so fast particles leave unbroken streaks.
     fn draw(&self, light: &mut [Color], width: usize, from: Vec2, rng: &mut Rng) {
         let t = self.age / self.life;
         // Fresh stars burn white hot, and old ones sputter.
@@ -146,7 +148,7 @@ impl Particle {
         if (t > 0.7 && rng.chance(0.3)) || (self.kind == Kind::Strobe && rng.chance(0.75)) {
             bright *= 0.15;
         }
-        // Light builds up where a particle lingers, so slow ones give off less per frame.
+        // Light builds up where a particle lingers, so slow ones give off less per step.
         let (dx, dy) = (self.x - from.0, self.y - from.1);
         let length = dx.abs().max(dy.abs());
         bright *= length.clamp(0.15, 1.0);
@@ -213,7 +215,7 @@ fn heart(t: f32) -> Vec2 {
 struct Show {
     width: usize,
     height: usize,
-    /// Light per pixel, fading a little every frame to leave trails.
+    /// Light per pixel, fading a little every step to leave trails.
     light: Vec<Color>,
     /// Night sky and city, with `SOLID` set on buildings.
     scene: Vec<u32>,
@@ -434,6 +436,8 @@ fn main() -> std::io::Result<()> {
     let mut show = Show::new(width, height);
     let (mut held, mut stream) = (false, 0.0);
     let mut last = Instant::now();
+    // Time passed but not yet simulated.
+    let mut lag = 0.0;
 
     while let Some(event) = window.next_event() {
         match event {
@@ -456,18 +460,23 @@ fn main() -> std::io::Result<()> {
             Event::Focus(false) | Event::Dialog { ok: false } => held = false,
             Event::Dialog { ok: true } => break,
             Event::Redraw => {
+                // Catch up in fixed steps, but skip time lost to long stalls.
                 let now = Instant::now();
-                let dt = now.duration_since(last).as_secs_f32().min(0.05);
+                lag = (lag + now.duration_since(last).as_secs_f32()).min(0.25);
                 last = now;
-                // Holding the button down sends a stream of rockets to the pointer.
-                if held && let Some((x, y)) = window.mouse_pos() {
-                    stream -= dt;
-                    if stream <= 0.0 {
-                        show.fire(x, y);
-                        stream = 0.12;
+                let steps = (lag / STEP) as u32;
+                lag -= steps as f32 * STEP;
+                for _ in 0..steps {
+                    // Holding the button down sends a stream of rockets to the pointer.
+                    if held && let Some((x, y)) = window.mouse_pos() {
+                        stream -= STEP;
+                        if stream <= 0.0 {
+                            show.fire(x, y);
+                            stream = 0.12;
+                        }
                     }
+                    show.update(STEP);
                 }
-                show.update(dt);
                 show.render(window.pixels());
 
                 window.text(1, 0, Text::new(" kitbuf fireworks ").reverse().bold());
