@@ -1,5 +1,7 @@
 # kitbuf
 
+[![Crates.io](https://img.shields.io/crates/v/kitbuf.svg)](https://crates.io/crates/kitbuf)
+
 A full-screen pixel canvas in the terminal, drawn with the [kitty graphics protocol].
 
 The canvas has a pixel size, a framebuffer, keyboard and mouse input with pixel
