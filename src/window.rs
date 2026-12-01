@@ -653,9 +653,8 @@ impl Fps {
 /// is older than 0.49: those break chunked animation frame data.
 fn kitty_before_0_49(reply: &str) -> Option<&str> {
     let version = reply.strip_prefix("kitty(")?.strip_suffix(')')?;
-    let mut numbers = version.split('.').map(|n| n.parse::<u32>().unwrap_or(0));
-    let major_minor = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
-    (major_minor < (0, 49)).then_some(version)
+    let minor: u32 = version.strip_prefix("0.")?.split('.').next()?.parse().ok()?;
+    (minor < 49).then_some(version)
 }
 
 /// What the terminal said about itself at startup.
