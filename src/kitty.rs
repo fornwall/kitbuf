@@ -302,25 +302,71 @@ fn png_chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc.to_be_bytes());
 }
 
-/// Encodes a rectangle of `0x00RRGGBB` pixels as an RGB PNG, with the same
-/// filter type for every row.
+/// The distinct pixels, sorted, unless there are more than 256.
+fn palette<'a>(rows: impl Iterator<Item = &'a [u32]>) -> Option<Vec<u32>> {
+    let mut colors = Vec::new();
+    let mut last = None;
+    for &p in rows.flatten() {
+        if last != Some(p) {
+            last = Some(p);
+            if let Err(i) = colors.binary_search(&p) {
+                if colors.len() == 256 {
+                    return None;
+                }
+                colors.insert(i, p);
+            }
+        }
+    }
+    Some(colors)
+}
+
+/// Encodes a rectangle of `0x00RRGGBB` pixels as a PNG, with the same filter
+/// type for every row.
+///
+/// Up to 256 colors are sent as indices into a palette, packed into as few
+/// bits as they fit in. The palette is sorted, so that similar colors tend to
+/// get close indices, which the filters can then predict.
 pub(crate) fn png(pixels: &[u32], stride: usize, rect: Rect, filter: u8) -> Vec<u8> {
-    let row_len = rect.w * 3;
+    let rows = (rect.y..rect.y + rect.h).map(|y| &pixels[y * stride + rect.x..][..rect.w]);
+    let palette = palette(rows.clone());
+    let bits: usize = palette.as_ref().map_or(24, |p| match p.len() {
+        0..=2 => 1,
+        3..=4 => 2,
+        5..=16 => 4,
+        _ => 8,
+    });
+    // Filters work on bytes, with whole pixels to the left when they fit.
+    let bpp = bits.div_ceil(8);
+    let row_len = (rect.w * bits).div_ceil(8);
     let mut filtered = Vec::with_capacity((row_len + 1) * rect.h);
     let mut prev = vec![0; row_len];
     let mut cur = vec![0; row_len];
-    for y in rect.y..rect.y + rect.h {
-        let row = &pixels[y * stride + rect.x..][..rect.w];
-        for (dst, &p) in cur.as_chunks_mut::<3>().0.iter_mut().zip(row) {
-            dst.copy_from_slice(&p.to_be_bytes()[1..]);
+    for row in rows {
+        match &palette {
+            Some(colors) => {
+                cur.fill(0);
+                let mut last = (colors[0], 0);
+                for (x, &p) in row.iter().enumerate() {
+                    if p != last.0 {
+                        last = (p, colors.partition_point(|&c| c < p) as u8);
+                    }
+                    let bit = x * bits;
+                    cur[bit / 8] |= last.1 << (8 - bits - bit % 8);
+                }
+            }
+            None => {
+                for (dst, &p) in cur.as_chunks_mut::<3>().0.iter_mut().zip(row) {
+                    dst.copy_from_slice(&p.to_be_bytes()[1..]);
+                }
+            }
         }
         filtered.push(filter);
         match filter {
             UP => filtered.extend(cur.iter().zip(&prev).map(|(c, p)| c.wrapping_sub(*p))),
             SUB => {
                 // The first pixel has nothing on its left.
-                filtered.extend_from_slice(&cur[..3]);
-                filtered.extend(cur[3..].iter().zip(&cur).map(|(c, l)| c.wrapping_sub(*l)));
+                filtered.extend_from_slice(&cur[..bpp]);
+                filtered.extend(cur[bpp..].iter().zip(&cur).map(|(c, l)| c.wrapping_sub(*l)));
             }
             _ => filtered.extend_from_slice(&cur),
         }
@@ -329,12 +375,22 @@ pub(crate) fn png(pixels: &[u32], stride: usize, rect: Rect, filter: u8) -> Vec<
     let mut ihdr = [0; 13];
     ihdr[..4].copy_from_slice(&(rect.w as u32).to_be_bytes());
     ihdr[4..8].copy_from_slice(&(rect.h as u32).to_be_bytes());
-    ihdr[8] = 8; // bit depth
-    ihdr[9] = 2; // truecolor
+    ihdr[8] = bits.min(8) as u8; // bit depth
+    ihdr[9] = if palette.is_some() { 3 } else { 2 }; // indexed or truecolor
     let idat = compress_to_vec_zlib(&filtered, ZLIB_LEVEL);
-    let mut out = Vec::with_capacity(idat.len() + 64);
+    let mut out = Vec::with_capacity(idat.len() + 64 + 3 * 256);
     out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
     png_chunk(&mut out, *b"IHDR", &ihdr);
+    if let Some(colors) = &palette {
+        let plte: Vec<u8> = colors
+            .iter()
+            .flat_map(|c| {
+                let [_, r, g, b] = c.to_be_bytes();
+                [r, g, b]
+            })
+            .collect();
+        png_chunk(&mut out, *b"PLTE", &plte);
+    }
     png_chunk(&mut out, *b"IDAT", &idat);
     png_chunk(&mut out, *b"IEND", &[]);
     out
@@ -360,35 +416,93 @@ mod tests {
         assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
     }
 
+    /// The bit depth, color type, palette and filtered rows of a PNG, after
+    /// checking its signature and checksums.
+    fn decode(data: &[u8]) -> (u8, u8, Vec<u8>, Vec<u8>) {
+        assert_eq!(&data[..8], b"\x89PNG\r\n\x1a\n", "signature");
+        let (mut header, mut palette, mut rows) = (Vec::new(), Vec::new(), Vec::new());
+        let mut rest = &data[8..];
+        while let Some((len, tail)) = rest.split_first_chunk::<4>() {
+            let (chunk, tail) = tail.split_at(4 + u32::from_be_bytes(*len) as usize);
+            let (crc, tail) = tail.split_first_chunk::<4>().expect("checksum");
+            assert_eq!(crc32(chunk).to_be_bytes(), *crc, "checksum");
+            let (kind, body) = chunk.split_at(4);
+            match kind {
+                b"IHDR" => header = body.to_vec(),
+                b"PLTE" => palette = body.to_vec(),
+                b"IDAT" => {
+                    rows = miniz_oxide::inflate::decompress_to_vec_zlib(body).expect("valid zlib");
+                }
+                _ => {}
+            }
+            rest = tail;
+        }
+        (header[8], header[9], palette, rows)
+    }
+
     #[test]
-    fn png_round_trips_through_zlib() {
-        let pixels = [0x0011_2233, 0x0044_5566, 0x0077_8899, 0x00aa_bbcc];
+    fn png_has_true_color_above_256_colors() {
+        // Two rows of 257 colors: blue counting up, then the same with red.
+        let pixels: Vec<u32> = (0..2 * 257)
+            .map(|i| ((i / 257) << 16) | (i % 257))
+            .collect();
+        let row = |i: u32| [0, (i >> 8) as u8, i as u8];
         let rect = Rect {
+            x: 0,
+            y: 0,
+            w: 257,
+            h: 2,
+        };
+        let mut up = vec![UP];
+        up.extend((0..257).flat_map(row));
+        up.push(UP);
+        up.extend([1, 0, 0].repeat(257));
+        assert_eq!(decode(&png(&pixels, 257, rect, UP)), (8, 2, vec![], up));
+        let mut sub = vec![SUB, 0, 0, 0];
+        sub.extend([0, 0, 1].repeat(255));
+        sub.extend([0, 1, 1]);
+        let rect = Rect { h: 1, ..rect };
+        assert_eq!(decode(&png(&pixels, 257, rect, SUB)), (8, 2, vec![], sub));
+    }
+
+    #[test]
+    fn png_packs_palette_indices() {
+        let pixels = [0x0011_2233, 0x0044_5566, 0x0077_8899, 0x00aa_bbcc];
+        let column = Rect {
             x: 1,
             y: 0,
             w: 1,
             h: 2,
         };
-        let inflate = |data: &[u8]| {
-            assert_eq!(&data[..8], b"\x89PNG\r\n\x1a\n");
-            let idat_len = u32::from_be_bytes([data[33], data[34], data[35], data[36]]) as usize;
-            miniz_oxide::inflate::decompress_to_vec_zlib(&data[41..41 + idat_len])
-                .expect("valid zlib")
-        };
-        // Up filtered rows: 0x445566, then 0xaabbcc - 0x445566 bytewise.
-        let up = [2, 0x44, 0x55, 0x66, 2, 0x66, 0x66, 0x66];
-        assert_eq!(inflate(&png(&pixels, 2, rect, UP)), up);
-        let plain = [0, 0x44, 0x55, 0x66, 0, 0xaa, 0xbb, 0xcc];
-        assert_eq!(inflate(&png(&pixels, 2, rect, NONE)), plain);
-        // A sub filtered row: 0x112233, then 0x445566 - 0x112233 bytewise.
-        let row = Rect {
+        let palette = vec![0x44, 0x55, 0x66, 0xaa, 0xbb, 0xcc];
+        // One bit per pixel: index 0, then index 1.
+        let plain = vec![NONE, 0, NONE, 0x80];
+        assert_eq!(
+            decode(&png(&pixels, 2, column, NONE)),
+            (1, 3, palette, plain)
+        );
+        // Two bits per pixel, sorted by color: indices 0 1, then 2 3.
+        let square = Rect {
             x: 0,
             w: 2,
-            h: 1,
-            ..rect
+            ..column
         };
-        let sub = [1, 0x11, 0x22, 0x33, 0x33, 0x33, 0x33];
-        assert_eq!(inflate(&png(&pixels, 2, row, SUB)), sub);
+        let palette = (0x11..=0xcc).step_by(0x11).collect();
+        let up = vec![UP, 0b0001_0000, UP, 0b1010_0000];
+        assert_eq!(decode(&png(&pixels, 2, square, UP)), (2, 3, palette, up));
+        // A byte per pixel from 17 colors, so sub takes the byte on the left.
+        let pixels: Vec<u32> = (0..17).rev().collect();
+        let row = Rect {
+            x: 0,
+            y: 0,
+            w: 17,
+            h: 1,
+        };
+        let (depth, kind, palette, sub) = decode(&png(&pixels, 17, row, SUB));
+        assert_eq!((depth, kind, palette.len()), (8, 3, 3 * 17), "header");
+        let mut expected = vec![SUB, 16];
+        expected.extend([0xff; 16]);
+        assert_eq!(sub, expected, "indices 16 down to 0");
     }
 
     #[test]
