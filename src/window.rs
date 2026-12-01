@@ -653,7 +653,12 @@ impl Fps {
 /// is older than 0.49: those break chunked animation frame data.
 fn kitty_before_0_49(reply: &str) -> Option<&str> {
     let version = reply.strip_prefix("kitty(")?.strip_suffix(')')?;
-    let minor: u32 = version.strip_prefix("0.")?.split('.').next()?.parse().ok()?;
+    let minor: u32 = version
+        .strip_prefix("0.")?
+        .split('.')
+        .next()?
+        .parse()
+        .ok()?;
     (minor < 49).then_some(version)
 }
 

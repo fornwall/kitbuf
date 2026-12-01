@@ -320,8 +320,11 @@ impl Dialog {
     }
 
     /// Handles a key, returning the choice if the dialog is done.
+    ///
+    /// Only presses count, so that holding the key that opened the dialog
+    /// does not answer it once the key repeats.
     pub(crate) fn key(&mut self, event: &KeyEvent) -> Option<bool> {
-        if event.state == KeyState::Release {
+        if event.state != KeyState::Press {
             return None;
         }
         match event.key {
@@ -398,12 +401,14 @@ mod tests {
     #[test]
     fn dialog_keys() {
         let mut dialog = Dialog::new("Quit?");
-        let press = |key| KeyEvent {
+        let event = |key, state| KeyEvent {
             key,
             mods: crate::Mods::default(),
-            state: KeyState::Press,
+            state,
             text: None,
         };
+        let press = |key| event(key, KeyState::Press);
+        assert_eq!(dialog.key(&event(Key::Escape, KeyState::Repeat)), None);
         assert_eq!(dialog.key(&press(Key::Tab)), None);
         assert_eq!(
             dialog.key(&press(Key::Enter)),
