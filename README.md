@@ -1,6 +1,7 @@
 # kitbuf
 
 [![Crates.io](https://img.shields.io/crates/v/kitbuf.svg)](https://crates.io/crates/kitbuf)
+[![Documentation](https://docs.rs/kitbuf/badge.svg)](https://docs.rs/kitbuf)
 
 A full-screen pixel canvas in the terminal, drawn with the [kitty graphics protocol].
 
