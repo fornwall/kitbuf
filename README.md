@@ -1,0 +1,98 @@
+# kitbuf
+
+A full-screen pixel canvas in the terminal, drawn with the [kitty graphics protocol].
+
+The canvas has a pixel size, a framebuffer, keyboard and mouse input with pixel
+positions, text drawn on top and an OK / Cancel dialog. It uses only the
+terminal's input and output streams, so it works over ssh.
+
+Requires Ghostty 1.4+ or kitty 0.49+; opening a window in another terminal
+returns an error saying what is missing. Unix only: on other platforms the
+crate is empty.
+
+```rust,no_run
+use kitbuf::{Event, Key, Window, rgb};
+
+fn main() -> std::io::Result<()> {
+    let mut window = Window::builder().scale(3).show_fps(true).open()?;
+    let mut t = 0u32;
+    while window.is_open() {
+        for event in window.events() {
+            match event {
+                Event::Key(k) if k.key == Key::Escape => window.dialog("Quit?"),
+                Event::Dialog { ok: true } => window.close(),
+                _ => {}
+            }
+        }
+        let (width, _) = window.size();
+        for (i, pixel) in window.pixels().iter_mut().enumerate() {
+            let (x, y) = ((i % width) as u32, (i / width) as u32);
+            *pixel = rgb((x + t) as u8, (y + t) as u8, 128);
+        }
+        window.text(1, 0, "hello from the terminal");
+        window.present()?;
+        t += 1;
+    }
+    Ok(())
+}
+```
+
+## API
+
+| | |
+|---|---|
+| `Window::open()`, `Window::builder()` | Enter the alternate screen. Builder options: `scale` (default 2), `max_fps` (default 60), `show_fps`, `background`. |
+| `size()`, `pixels()` | Canvas size and `0x00RRGGBB` pixels, kept between frames. |
+| `events()` | `Event::Key` (press, repeat, release), `Mouse` (canvas pixel position), `Resize`, `Focus`, `Dialog`. |
+| `is_key_down(key)`, `mouse_pos()` | Polled input state. |
+| `text(col, row, text)` | Text over the canvas for the next frame, styled with `Text`. |
+| `dialog(message)` | OK / Cancel dialog, answered with `Event::Dialog { ok }`. |
+| `present()` | Show the frame, paced to `max_fps` and to the terminal. |
+| `set_scale`, `set_show_fps`, `cells`, `close`, `is_open` | Ctrl+C closes the window; dropping it restores the terminal. |
+
+## Examples
+
+```sh
+cargo run --release --example plasma
+cargo run --release --example fireworks   # click to launch
+cargo run --release --example mandelbrot  # scroll to zoom, drag to pan
+```
+
+With `KITBUF_SNAPSHOT=out.png` a program runs headless and saves the canvas as a
+PNG after `KITBUF_SNAPSHOT_FRAMES` frames (default 60) at `KITBUF_SNAPSHOT_SIZE`
+(default `1600x900`).
+
+## How it works
+
+- **Startup:** probes for kitty graphics with animation frames, the kitty
+  keyboard protocol, SGR-pixel mouse (mode 1016), in-band resize (mode 2048),
+  the cell size and the terminal version.
+- **Frames:** the canvas is one image. Changed regions are PNG-encoded in
+  parallel per horizontal band and sent as in-place frame edits (`a=f`) inside
+  synchronized output (mode 2026). Unchanged frames send nothing. zlib level 6
+  favors size over speed, since bandwidth limits frame rates over ssh.
+- **Flow control:** each frame ends with a device status request. `present`
+  waits until fewer than two frames are unanswered, so a slow link lowers the
+  frame rate instead of adding latency.
+- **Text:** terminal cells, diffed against the previous frame.
+- **Exit:** deletes the image, restores changed modes and waits for pending
+  replies. Panics are not handled: with `panic = "abort"`, run `reset`.
+
+Dependencies: `libc` and `miniz_oxide`.
+
+## Development
+
+Rust 1.99+. Warnings are errors, and clippy's pedantic, nursery and cargo lints
+are enabled.
+
+```sh
+cargo clippy --all-targets && cargo test
+```
+
+## License
+
+[Apache-2.0] or [MIT], at your option.
+
+[kitty graphics protocol]: https://sw.kovidgoyal.net/kitty/graphics-protocol/
+[Apache-2.0]: https://github.com/fornwall/kitbuf/blob/main/LICENSE-APACHE
+[MIT]: https://github.com/fornwall/kitbuf/blob/main/LICENSE-MIT

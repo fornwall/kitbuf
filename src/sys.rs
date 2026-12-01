@@ -1,0 +1,123 @@
+//! Minimal unix terminal plumbing: raw mode, window size and polling.
+
+use std::fs::File;
+use std::io;
+use std::mem::MaybeUninit;
+use std::os::fd::{AsRawFd, RawFd};
+use std::time::Duration;
+
+fn check(ret: libc::c_int) -> io::Result<()> {
+    if ret < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// The number of online CPUs, at least one.
+///
+/// Cheaper than [`std::thread::available_parallelism`], which on Linux also
+/// parses cgroup quotas: a few more encoding threads than CPUs do no harm.
+pub(crate) fn cpus() -> usize {
+    // SAFETY: sysconf only reads system information.
+    let n = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+    usize::try_from(n).unwrap_or(1).max(1)
+}
+
+/// Terminal size as reported by the kernel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct TermSize {
+    pub cols: u16,
+    pub rows: u16,
+    pub width_px: u16,
+    pub height_px: u16,
+}
+
+/// The controlling terminal, switched to raw mode for as long as this lives.
+pub(crate) struct Tty {
+    file: File,
+    saved: libc::termios,
+}
+
+impl Tty {
+    /// Opens `/dev/tty` and switches it to raw mode.
+    pub(crate) fn open() -> io::Result<Self> {
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .open("/dev/tty")
+            .map_err(|e| io::Error::new(e.kind(), format!("kitbuf needs a terminal: {e}")))?;
+        let fd = file.as_raw_fd();
+        let mut saved = MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: tcgetattr fully initializes the termios on success.
+        check(unsafe { libc::tcgetattr(fd, saved.as_mut_ptr()) })?;
+        // SAFETY: initialized by the successful tcgetattr above.
+        let saved = unsafe { saved.assume_init() };
+        let mut raw = saved;
+        // SAFETY: `raw` is a valid termios.
+        unsafe { libc::cfmakeraw(&raw mut raw) };
+        // SAFETY: `raw` is a valid termios.
+        check(unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw const raw) })?;
+        Ok(Self { file, saved })
+    }
+
+    pub(crate) const fn file(&self) -> &File {
+        &self.file
+    }
+
+    pub(crate) fn size(&self) -> io::Result<TermSize> {
+        let mut ws = libc::winsize {
+            ws_row: 0,
+            ws_col: 0,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: TIOCGWINSZ writes a `struct winsize`.
+        check(unsafe { libc::ioctl(self.fd(), libc::TIOCGWINSZ, &raw mut ws) })?;
+        Ok(TermSize {
+            cols: ws.ws_col,
+            rows: ws.ws_row,
+            width_px: ws.ws_xpixel,
+            height_px: ws.ws_ypixel,
+        })
+    }
+
+    /// Waits until input is available, returning false on timeout or a signal.
+    pub(crate) fn wait_readable(&self, timeout: Duration) -> io::Result<bool> {
+        let mut fds = libc::pollfd {
+            fd: self.fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+        // SAFETY: `fds` is a single valid pollfd.
+        let ret = unsafe { libc::poll(&raw mut fds, 1, ms) };
+        if ret < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() != io::ErrorKind::Interrupted {
+                return Err(err);
+            }
+        }
+        Ok(ret > 0)
+    }
+
+    fn fd(&self) -> RawFd {
+        self.file.as_raw_fd()
+    }
+}
+
+impl Drop for Tty {
+    /// Restores the original terminal mode, discarding unread input.
+    fn drop(&mut self) {
+        // SAFETY: `saved` holds the termios read in `open`.
+        unsafe { libc::tcsetattr(self.fd(), libc::TCSAFLUSH, &raw const self.saved) };
+    }
+}
+
+impl std::fmt::Debug for Tty {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tty")
+            .field("fd", &self.fd())
+            .finish_non_exhaustive()
+    }
+}

@@ -1,0 +1,72 @@
+[package]
+name = "kitbuf"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "A full-screen pixel canvas in the terminal, drawn with the kitty graphics protocol"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/fornwall/kitbuf"
+readme = "README.md"
+keywords = ["terminal", "kitty", "ghostty", "framebuffer", "graphics"]
+categories = ["command-line-interface", "graphics", "rendering"]
+include = ["/src", "/examples", "/tests", "/README.md", "/LICENSE-*"]
+
+[package.metadata.docs.rs]
+# The crate is empty on other platforms.
+targets = ["x86_64-unknown-linux-gnu"]
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+
+[lints.rust]
+let_underscore_drop = "warn"
+meta_variable_misuse = "warn"
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+non_ascii_idents = "warn"
+redundant_imports = "warn"
+redundant_lifetimes = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+single_use_lifetimes = "warn"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+unit_bindings = "warn"
+unnameable_types = "warn"
+unreachable_pub = "warn"
+unused_import_braces = "warn"
+unused_lifetimes = "warn"
+unused_macro_rules = "warn"
+unused_qualifications = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+# Selected restriction lints.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+get_unwrap = "warn"
+missing_assert_message = "warn"
+multiple_unsafe_ops_per_block = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+redundant_type_annotations = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"
+unnecessary_safety_comment = "warn"
+unnecessary_safety_doc = "warn"
+unwrap_used = "warn"
+# Conflicts with rustc's `unreachable_pub`, which is the one kept.
+redundant_pub_crate = "allow"
+# Pixel math converts between integer and float types all the time.
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+# The default x86-64 target lacks the `fma` feature, so `mul_add` becomes a call
+# to `fmaf` that blocks inlining and vectorization (16x slower in a simple loop).
+suboptimal_flops = "allow"
