@@ -2,9 +2,14 @@
 
 use crate::sys::TermSize;
 
-/// An input event.
+/// An event from [`Window::next_event`](crate::Window::next_event).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// Time to draw a frame and [`present`](crate::Window::present) it.
+    ///
+    /// It comes for every frame, unless
+    /// [`set_continuous`](crate::Window::set_continuous) turned that off.
+    Redraw,
     /// A key was pressed, repeated or released.
     Key(KeyEvent),
     /// The mouse moved, a button changed state or the wheel scrolled.

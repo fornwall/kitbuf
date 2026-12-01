@@ -1,5 +1,6 @@
 //! The window: terminal setup, the frame loop and input dispatch.
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Read as _, Write as _};
 use std::path::PathBuf;
@@ -20,11 +21,13 @@ const MAX_IN_FLIGHT: usize = 2;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 /// After this long without acknowledgements, assume they were lost.
 const ACK_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often to check the terminal size when it does not report resizes.
+const SIZE_POLL: Duration = Duration::from_millis(250);
+/// How long to wait for the rest of an escape sequence before taking the
+/// escape byte as the escape key.
+const ESCAPE_TIMEOUT: Duration = Duration::from_millis(20);
 /// Kitty keyboard flags: disambiguate, report releases, all keys as escapes, text.
 const KEYBOARD_FLAGS: u8 = 1 | 2 | 8 | 16;
-/// Events kept for [`Window::events`]. A program that only polls the input
-/// state never takes them, so beyond this the oldest are dropped.
-const MAX_EVENTS: usize = 1024;
 
 /// Leaves the terminal as it was found, then requests the device attributes,
 /// which the terminal answers after any replies still on their way.
@@ -37,6 +40,7 @@ const TEARDOWN: &[u8] = b"\x1b[<u\x1b[?2048l\x1b[?1004l\x1b[?1016l\x1b[?1006l\x1
 pub struct Builder {
     scale: u32,
     max_fps: u32,
+    continuous: bool,
     show_fps: bool,
     background: u32,
 }
@@ -46,6 +50,7 @@ impl Default for Builder {
         Self {
             scale: 2,
             max_fps: 60,
+            continuous: true,
             show_fps: false,
             background: 0,
         }
@@ -62,6 +67,13 @@ impl Builder {
     /// Upper limit on frames per second (60 by default), or 0 for no limit.
     pub const fn max_fps(mut self, fps: u32) -> Self {
         self.max_fps = fps;
+        self
+    }
+
+    /// Whether every frame is drawn (the default), or only those asked for.
+    /// See [`Window::set_continuous`].
+    pub const fn continuous(mut self, continuous: bool) -> Self {
+        self.continuous = continuous;
         self
     }
 
@@ -121,9 +133,11 @@ impl Builder {
             pixels: Vec::new(),
             overlay: Overlay::default(),
             dialog: None,
-            events: Vec::new(),
+            events: VecDeque::new(),
             keys: Vec::new(),
             mouse: None,
+            continuous: self.continuous,
+            redraw: true,
             frame_interval: Duration::from_secs(1)
                 .checked_div(self.max_fps)
                 .unwrap_or_default(),
@@ -144,13 +158,15 @@ impl Builder {
 
 /// A full-screen pixel canvas in the terminal.
 ///
-/// Draw into [`pixels`](Self::pixels), overlay [`text`](Self::text) if you
-/// like, and call [`present`](Self::present) to show the frame. Dropping the
-/// window restores the terminal.
+/// Loop over [`next_event`](Self::next_event). On [`Event::Redraw`], draw
+/// into [`pixels`](Self::pixels), overlay [`text`](Self::text) if you like,
+/// and call [`present`](Self::present) to show the frame. Dropping the window
+/// restores the terminal.
 #[derive(Debug)]
 pub struct Window {
     term: Option<Term>,
     snapshot: Option<Snapshot>,
+    /// False once closed by ctrl+c or a failing terminal.
     open: bool,
     scale: u32,
     size: TermSize,
@@ -159,13 +175,18 @@ pub struct Window {
     pixels: Vec<u32>,
     overlay: Overlay,
     dialog: Option<Dialog>,
-    events: Vec<Event>,
+    /// Events for [`Window::next_event`] to return.
+    events: VecDeque<Event>,
     /// Keys held down, in a list as there are only ever a few.
     keys: Vec<Key>,
     mouse: Option<(f32, f32)>,
+    /// Whether every frame is drawn, or only those asked for.
+    continuous: bool,
+    /// Whether a frame was asked for, by the program or for a change kitbuf made.
+    redraw: bool,
     /// Minimum time between frames, zero for no limit.
     frame_interval: Duration,
-    /// When `present` returns: the start of the next frame.
+    /// When the next frame may be sent.
     next_frame: Instant,
     fps: Fps,
     last_layout: Option<Layout>,
@@ -182,6 +203,8 @@ struct Term {
     poll_size: bool,
     /// Frames sent but not yet acknowledged by the terminal.
     in_flight: usize,
+    /// When the last frame was sent.
+    sent_at: Instant,
     queue: Arc<Queue>,
     writer: Option<JoinHandle<io::Result<()>>>,
 }
@@ -249,15 +272,50 @@ impl Window {
         Builder::default()
     }
 
-    /// Whether the window is open: false after [`close`](Self::close) or ctrl+c.
-    #[must_use]
-    pub const fn is_open(&self) -> bool {
-        self.open
+    /// Waits for the next event, or returns `None` once ctrl+c has closed the
+    /// window or the terminal has failed.
+    ///
+    /// Input comes first. [`Event::Redraw`] follows when no input is waiting,
+    /// a frame is wanted (see [`set_continuous`](Self::set_continuous)), the
+    /// frame rate limit allows it and the terminal has caught up with earlier
+    /// frames. So frames are drawn from the freshest input, and over a slow
+    /// link the frame rate drops instead of latency building up.
+    pub fn next_event(&mut self) -> Option<Event> {
+        loop {
+            if !self.open {
+                return None;
+            }
+            if let Some(event) = self.events.pop_front() {
+                return Some(event);
+            }
+            let timeout = self.redraw_due().map_or(Duration::MAX, |due| {
+                due.saturating_duration_since(Instant::now())
+            });
+            self.wait_input(timeout);
+            if self.events.is_empty()
+                && self.open
+                && self.redraw_due().is_some_and(|due| due <= Instant::now())
+            {
+                self.redraw = false;
+                return Some(Event::Redraw);
+            }
+        }
     }
 
-    /// Marks the window as closed. Drop it to restore the terminal.
-    pub const fn close(&mut self) {
-        self.open = false;
+    /// Asks for an [`Event::Redraw`], for when not drawing
+    /// [continuously](Self::set_continuous).
+    pub const fn request_redraw(&mut self) {
+        self.redraw = true;
+    }
+
+    /// Whether every frame is drawn (the default), or only those asked for.
+    ///
+    /// Continuously, [`Event::Redraw`] comes for every frame, as animation
+    /// needs. Otherwise it only comes after [`request_redraw`](Self::request_redraw)
+    /// or when kitbuf needs one, such as after a resize, and the window does
+    /// no work while it waits for input.
+    pub const fn set_continuous(&mut self, continuous: bool) {
+        self.continuous = continuous;
     }
 
     /// Canvas size in pixels.
@@ -300,17 +358,7 @@ impl Window {
     /// Shows or hides the frame rate counter.
     pub const fn set_show_fps(&mut self, show: bool) {
         self.fps.show = show;
-    }
-
-    /// Takes the input events received since the last call.
-    pub fn events(&mut self) -> Vec<Event> {
-        if let Some(term) = &mut self.term
-            && term.read_input().is_err()
-        {
-            self.open = false;
-        }
-        self.handle_pending();
-        std::mem::take(&mut self.events)
+        self.redraw = true;
     }
 
     /// Whether a key is held down.
@@ -340,12 +388,14 @@ impl Window {
     /// closed, [`Event::Dialog`] tells whether OK was chosen.
     pub fn dialog(&mut self, message: &str) {
         self.dialog = Some(Dialog::new(message));
+        self.redraw = true;
     }
 
     /// Shows the canvas and text drawn since the last frame.
     ///
-    /// This blocks as needed to stay within the frame rate limit, and while
-    /// the terminal is busy with earlier frames, so output never piles up.
+    /// Call it on [`Event::Redraw`]. At other times, it first waits as
+    /// [`next_event`](Self::next_event) would for the frame rate limit and
+    /// for the terminal to catch up with earlier frames.
     ///
     /// # Errors
     ///
@@ -353,6 +403,12 @@ impl Window {
     pub fn present(&mut self) -> io::Result<()> {
         if !self.open {
             return Ok(());
+        }
+        if let Some(term) = &mut self.term
+            && let Err(e) = term.wait_ready(self.next_frame)
+        {
+            self.open = false;
+            return Err(e);
         }
         self.fps.tick();
         if self.fps.show {
@@ -393,7 +449,6 @@ impl Window {
                     kitty::encode(&self.pixels, self.width, rect, None).0,
                 )?;
             }
-            thread::sleep(self.next_frame.saturating_duration_since(Instant::now()));
             return Ok(());
         }
         let Some(term) = &mut self.term else {
@@ -412,15 +467,29 @@ impl Window {
             return Err(e);
         }
         term.in_flight += 1;
-        // Return when the next frame can be sent right away, so that it is
-        // drawn from the freshest input instead of waiting in a queue.
-        let ready = term.wait_ready(self.next_frame);
-        // Handle the input read meanwhile, so that ctrl+c and the polled
-        // input state work without calls to `events`.
+        term.sent_at = Instant::now();
+        Ok(())
+    }
+
+    /// When the next frame is due, if one is wanted and the terminal has room for it.
+    fn redraw_due(&self) -> Option<Instant> {
+        let wanted = self.continuous || self.redraw || self.snapshot.is_some();
+        let room = self.term.as_ref().is_none_or(Term::has_room);
+        (wanted && room).then_some(self.next_frame)
+    }
+
+    /// Reads and handles input, waiting up to `timeout` for some to arrive.
+    fn wait_input(&mut self, timeout: Duration) {
+        match &mut self.term {
+            Some(term) => {
+                if term.wait_input(timeout).is_err() {
+                    self.open = false;
+                }
+            }
+            // Snapshots always want a frame, so the timeout is finite.
+            None => thread::sleep(timeout),
+        }
         self.handle_pending();
-        let excess = self.events.len().saturating_sub(MAX_EVENTS);
-        self.events.drain(..excess);
-        ready
     }
 
     /// Handles the input read from the terminal so far.
@@ -447,24 +516,27 @@ impl Window {
                 if is_quit(&key) {
                     self.open = false;
                 } else if let Some(dialog) = &mut self.dialog {
+                    // The focused button may change, or the dialog close.
+                    self.redraw = true;
                     if let Some(ok) = dialog.key(&key) {
                         self.dialog = None;
-                        self.events.push(Event::Dialog { ok });
+                        self.events.push_back(Event::Dialog { ok });
                     }
                 } else {
-                    self.events.push(Event::Key(key));
+                    self.events.push_back(Event::Key(key));
                 }
             }
             Input::Mouse(raw) => {
                 let event = self.map_mouse(raw);
                 self.mouse = Some((event.x, event.y));
                 if let Some(dialog) = &mut self.dialog {
+                    self.redraw = true;
                     if let Some(ok) = dialog.mouse(&event, self.size.cols, self.size.rows) {
                         self.dialog = None;
-                        self.events.push(Event::Dialog { ok });
+                        self.events.push_back(Event::Dialog { ok });
                     }
                 } else {
-                    self.events.push(Event::Mouse(event));
+                    self.events.push_back(Event::Mouse(event));
                 }
             }
             Input::Focus(focused) => {
@@ -472,7 +544,7 @@ impl Window {
                     // Releases are not reported while unfocused.
                     self.keys.clear();
                 }
-                self.events.push(Event::Focus(focused));
+                self.events.push_back(Event::Focus(focused));
             }
             Input::Resize(size) => self.resize(size),
             _ => {}
@@ -533,6 +605,8 @@ impl Window {
         }
         self.size = size;
         self.update_canvas();
+        // The image is placed anew, which clears the screen.
+        self.redraw = true;
     }
 
     fn update_canvas(&mut self) {
@@ -544,7 +618,8 @@ impl Window {
             self.width = width;
             self.height = height;
             self.pixels = vec![0; width * height];
-            self.events.push(Event::Resize { width, height });
+            self.events.push_back(Event::Resize { width, height });
+            self.redraw = true;
         }
     }
 }
@@ -605,6 +680,7 @@ impl Term {
             key_releases: false,
             poll_size: false,
             in_flight: 0,
+            sent_at: Instant::now(),
             queue: Arc::default(),
             writer: None,
         };
@@ -749,12 +825,30 @@ impl Term {
         Ok(())
     }
 
-    /// Reads pending input without blocking, for [`Window::events`].
-    fn read_input(&mut self) -> io::Result<()> {
-        self.read(Duration::ZERO)?;
+    /// Whether another frame may be sent: fewer than [`MAX_IN_FLIGHT`] are
+    /// unacknowledged.
+    const fn has_room(&self) -> bool {
+        self.in_flight < MAX_IN_FLIGHT
+    }
+
+    /// Reads and parses input, waiting up to `timeout` for some to arrive.
+    fn wait_input(&mut self, mut timeout: Duration) -> io::Result<()> {
+        if !self.has_room() {
+            let left = (self.sent_at + ACK_TIMEOUT).saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                // Somehow the acknowledgements got lost: carry on regardless.
+                self.in_flight = 0;
+                return Ok(());
+            }
+            timeout = timeout.min(left);
+        }
+        if self.poll_size {
+            timeout = timeout.min(SIZE_POLL);
+        }
+        self.read(timeout)?;
         if self.parser.has_pending() {
             // Possibly a lone escape key press: give the rest a moment to arrive.
-            self.read(Duration::from_millis(20))?;
+            self.read(ESCAPE_TIMEOUT)?;
             self.parser.parse(true, &mut self.pending);
         }
         if self.poll_size {
@@ -763,31 +857,25 @@ impl Term {
         Ok(())
     }
 
-    /// Blocks until another frame may be sent: when fewer than
-    /// [`MAX_IN_FLIGHT`] frames are unacknowledged and `deadline` has passed.
-    /// Returns early on ctrl+c, so that closing stays responsive.
+    /// Waits until another frame may be sent: when the terminal has room for
+    /// it and `deadline` has passed. Returns early on ctrl+c, so that closing
+    /// stays responsive.
     fn wait_ready(&mut self, deadline: Instant) -> io::Result<()> {
-        let start = Instant::now();
         loop {
-            let now = Instant::now();
-            let slot = self.in_flight < MAX_IN_FLIGHT;
             let quit = self
                 .pending
                 .iter()
                 .any(|i| matches!(i, Input::Key(k) if is_quit(k)));
-            if quit || slot && now >= deadline {
+            let now = Instant::now();
+            if quit || self.has_room() && now >= deadline {
                 return Ok(());
             }
-            if !slot && now - start > ACK_TIMEOUT {
-                // Somehow the acknowledgements got lost: carry on regardless.
-                self.in_flight = 0;
-            }
-            let timeout = if slot {
+            let timeout = if self.has_room() {
                 deadline - now
             } else {
-                Duration::from_millis(50)
+                Duration::MAX
             };
-            self.read(timeout)?;
+            self.wait_input(timeout)?;
         }
     }
 

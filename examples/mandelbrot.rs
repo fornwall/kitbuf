@@ -8,7 +8,8 @@
 //! counter, and escape or `q` asks whether to quit.
 //!
 //! Rendering uses all cores, quickly while the view moves and with 3×3
-//! supersampling once it rests. `f64` math allows zooming about 10¹³ times.
+//! supersampling once it rests, after which it waits for input without
+//! drawing frames. `f64` math allows zooming about 10¹³ times.
 
 use std::f64::consts::TAU;
 use std::num::NonZero;
@@ -287,6 +288,17 @@ impl Explorer {
         }
     }
 
+    /// Whether there is more to show without input: the tour, an easing zoom
+    /// or pan, or rows still to sharpen.
+    fn busy(&self) -> bool {
+        self.tour.is_some() || self.easing() || self.moved || self.sharp_rows < self.size.1
+    }
+
+    /// Whether the zoom or pan is still easing towards its target.
+    fn easing(&self) -> bool {
+        self.zoom.abs() > 1e-4 || self.pan.0.abs() + self.pan.1.abs() > 0.01
+    }
+
     /// Advances the tour, and eases the zoom and pan towards their targets.
     fn animate(&mut self, dt: f64) {
         if let Some(t) = &mut self.tour {
@@ -294,7 +306,7 @@ impl Explorer {
             (self.view, self.place) = View::tour(*t, self.size);
             self.moved = true;
         }
-        if self.zoom.abs() > 1e-4 || self.pan.0.abs() + self.pan.1.abs() > 0.01 {
+        if self.easing() {
             let ease = 1.0 - (-12.0 * dt).exp();
             let (zoom, pan) = (self.zoom * ease, (self.pan.0 * ease, self.pan.1 * ease));
             self.view.zoom((-zoom).exp(), self.anchor, self.size);
@@ -345,32 +357,42 @@ impl Explorer {
 fn main() -> std::io::Result<()> {
     let mut window = Window::builder().show_fps(true).open()?;
     let mut explorer = Explorer::new(window.size(), Some(0.0));
-    let mut last = Instant::now();
-    while window.is_open() {
-        for event in window.events() {
-            match event {
-                Event::Key(k) if k.state != KeyState::Release => match k.key {
-                    Key::Escape | Key::Char('q') if k.state == KeyState::Press => {
-                        window.dialog("Leave the Mandelbrot set?");
-                    }
-                    Key::Char('f') if k.state == KeyState::Press => {
-                        window.set_show_fps(!window.show_fps());
-                    }
-                    _ => explorer.key(&k),
-                },
-                Event::Mouse(m) => explorer.mouse(&m),
-                Event::Resize { width, height } => {
-                    (explorer.size, explorer.moved) = ((width, height), true);
+    // When the last frame was drawn, unless the explorer was resting.
+    let mut last = None;
+    while let Some(event) = window.next_event() {
+        match event {
+            Event::Key(k) if k.state != KeyState::Release => match k.key {
+                Key::Escape | Key::Char('q') if k.state == KeyState::Press => {
+                    window.dialog("Leave the Mandelbrot set?");
                 }
-                Event::Dialog { ok: true } => window.close(),
-                _ => {}
+                Key::Char('f') if k.state == KeyState::Press => {
+                    window.set_show_fps(!window.show_fps());
+                }
+                _ => explorer.key(&k),
+            },
+            Event::Mouse(m) => explorer.mouse(&m),
+            Event::Resize { width, height } => {
+                (explorer.size, explorer.moved) = ((width, height), true);
             }
+            Event::Dialog { ok: true } => break,
+            Event::Redraw => {
+                let now = Instant::now();
+                let dt = last.map_or(0.0, |last: Instant| {
+                    now.duration_since(last).as_secs_f64().min(0.1)
+                });
+                last = Some(now);
+                explorer.animate(dt);
+                explorer.draw(&mut window);
+                window.present()?;
+            }
+            _ => {}
         }
-        let now = Instant::now();
-        explorer.animate(now.duration_since(last).as_secs_f64().min(0.1));
-        last = now;
-        explorer.draw(&mut window);
-        window.present()?;
+        // Draw every frame while there is something to show, else wait for input.
+        let busy = explorer.busy();
+        window.set_continuous(busy);
+        if !busy {
+            last = None;
+        }
     }
     Ok(())
 }

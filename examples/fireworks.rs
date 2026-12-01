@@ -435,50 +435,50 @@ fn main() -> std::io::Result<()> {
     let (mut held, mut stream) = (false, 0.0);
     let mut last = Instant::now();
 
-    while window.is_open() {
-        for event in window.events() {
-            match event {
-                Event::Key(k) if k.state == KeyState::Press => match k.key {
-                    Key::Escape | Key::Char('q') => window.dialog("Leave the fireworks?"),
-                    Key::Char('f') => window.set_show_fps(!window.show_fps()),
-                    Key::Char(' ') => (show.finale, show.next_launch) = (4.0, 0.0),
-                    _ => {}
-                },
-                Event::Mouse(m) => match m.kind {
-                    MouseKind::Press(Button::Left) => (held, stream) = (true, 0.0),
-                    MouseKind::Release(Button::Left) => held = false,
-                    MouseKind::Press(Button::Right) => {
-                        let what = show.pick();
-                        show.burst(m.x, m.y, what);
-                    }
-                    _ => {}
-                },
-                Event::Resize { width, height } => show.resize(width, height),
-                Event::Focus(false) | Event::Dialog { ok: false } => held = false,
-                Event::Dialog { ok: true } => window.close(),
+    while let Some(event) = window.next_event() {
+        match event {
+            Event::Key(k) if k.state == KeyState::Press => match k.key {
+                Key::Escape | Key::Char('q') => window.dialog("Leave the fireworks?"),
+                Key::Char('f') => window.set_show_fps(!window.show_fps()),
+                Key::Char(' ') => (show.finale, show.next_launch) = (4.0, 0.0),
                 _ => {}
-            }
-        }
+            },
+            Event::Mouse(m) => match m.kind {
+                MouseKind::Press(Button::Left) => (held, stream) = (true, 0.0),
+                MouseKind::Release(Button::Left) => held = false,
+                MouseKind::Press(Button::Right) => {
+                    let what = show.pick();
+                    show.burst(m.x, m.y, what);
+                }
+                _ => {}
+            },
+            Event::Resize { width, height } => show.resize(width, height),
+            Event::Focus(false) | Event::Dialog { ok: false } => held = false,
+            Event::Dialog { ok: true } => break,
+            Event::Redraw => {
+                let now = Instant::now();
+                let dt = now.duration_since(last).as_secs_f32().min(0.05);
+                last = now;
+                // Holding the button down sends a stream of rockets to the pointer.
+                if held && let Some((x, y)) = window.mouse_pos() {
+                    stream -= dt;
+                    if stream <= 0.0 {
+                        show.fire(x, y);
+                        stream = 0.12;
+                    }
+                }
+                show.update(dt);
+                show.render(window.pixels());
 
-        let now = Instant::now();
-        let dt = now.duration_since(last).as_secs_f32().min(0.05);
-        last = now;
-        // Holding the button down sends a stream of rockets to the pointer.
-        if held && let Some((x, y)) = window.mouse_pos() {
-            stream -= dt;
-            if stream <= 0.0 {
-                show.fire(x, y);
-                stream = 0.12;
+                window.text(1, 0, Text::new(" kitbuf fireworks ").reverse().bold());
+                let (_, rows) = window.cells();
+                let hint =
+                    "click/drag launch · right click burst · space finale · f fps · esc quit";
+                window.text(1, rows - 1, Text::new(hint).dim());
+                window.present()?;
             }
+            _ => {}
         }
-        show.update(dt);
-        show.render(window.pixels());
-
-        window.text(1, 0, Text::new(" kitbuf fireworks ").reverse().bold());
-        let (_, rows) = window.cells();
-        let hint = "click/drag launch · right click burst · space finale · f fps · esc quit";
-        window.text(1, rows - 1, Text::new(hint).dim());
-        window.present()?;
     }
     Ok(())
 }

@@ -1,15 +1,16 @@
-//! Runs a window in a pseudo-terminal, with the test playing the terminal.
+//! Runs windows in a pseudo-terminal, with the test playing the terminal.
 //!
-//! The test runs itself again as a child process, with the pseudo-terminal as
-//! its controlling terminal (`/dev/tty`), and the child opens the window. The
-//! test answers the startup queries and frame acknowledgements like a terminal
-//! with kitty graphics, checks that frames keep coming without any input, and
-//! closes the window with ctrl+c.
+//! Each test runs itself again as a child process, with the pseudo-terminal
+//! as its controlling terminal (`/dev/tty`), and the child opens the window.
+//! The test answers the startup queries and frame acknowledgements like a
+//! terminal with kitty graphics, checks the frames that come, and closes the
+//! window with ctrl+c.
 
 #![cfg(unix)]
 
 use std::fs::File;
 use std::io::{self, Read as _, Write as _};
+use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command};
@@ -17,10 +18,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kitbuf::Window;
+use kitbuf::{Event, Window};
 
-/// This test's name, which the child process is told to run.
-const TEST: &str = "window_runs_in_a_pseudo_terminal";
 /// Set for the child process, which opens the window.
 const CHILD_ENV: &str = "KITBUF_TEST_CHILD";
 /// The request kitbuf sends after each frame.
@@ -43,12 +42,12 @@ const REPLIES: [(&[u8], &[u8]); 7] = [
 ];
 
 #[test]
-fn window_runs_in_a_pseudo_terminal() {
+fn continuous_window_keeps_drawing() {
     if std::env::var_os(CHILD_ENV).is_some() {
-        show_window();
+        show_window(true);
         return;
     }
-    let mut term = FakeTerminal::start();
+    let mut term = FakeTerminal::start("continuous_window_keeps_drawing");
     term.run_until(Duration::from_secs(10), |t| t.frames > 0);
     assert!(term.frames > 0, "no frame within 10 s:\n{}", term.tail());
 
@@ -63,42 +62,78 @@ fn window_runs_in_a_pseudo_terminal() {
         "only {frames} frames in a second without input:\n{}",
         term.tail()
     );
-
-    // Ctrl+c in the kitty keyboard protocol.
-    term.pty
-        .write_all(b"\x1b[99;5u")
-        .expect("ctrl+c is written");
-    term.run_until(Duration::from_secs(10), |t| {
-        matches!(t.child.try_wait(), Ok(Some(_)))
-    });
-    let status = term.child.try_wait().expect("the child can be waited for");
-    let status =
-        status.unwrap_or_else(|| panic!("no exit within 10 s of ctrl+c:\n{}", term.tail()));
-    assert!(
-        status.success(),
-        "the child failed ({status}):\n{}",
-        term.tail()
-    );
-    assert!(
-        term.contains(b"a=d,d=I") && term.contains(b"\x1b[?1049l"),
-        "the image was not deleted or the alternate screen not left:\n{}",
-        term.tail()
-    );
+    term.close();
 }
 
-/// The child process: shows frames until closed.
-fn show_window() {
-    let mut window = Window::open().expect("the window opens");
-    let mut frame = 0;
-    while window.is_open() {
-        window.events();
-        // A pixel changes in each frame, which keeps the frames cheap to encode.
-        let pixels = window.pixels();
-        let i = frame % pixels.len();
-        pixels[i] ^= 0xff_ffff;
-        frame += 1;
-        window.present().expect("the frame is presented");
+#[test]
+fn idle_window_waits_for_input() {
+    if std::env::var_os(CHILD_ENV).is_some() {
+        show_window(false);
+        return;
     }
+    let mut term = FakeTerminal::start("idle_window_waits_for_input");
+    term.run_until(Duration::from_secs(10), |t| t.frames > 0);
+    assert!(term.frames > 0, "no frame within 10 s:\n{}", term.tail());
+
+    // Without input, the first frame is the only one.
+    term.run_until(Duration::from_secs(1), |_| false);
+    assert_eq!(term.frames, 1, "frames without input:\n{}", term.tail());
+
+    // A key press asks for one more. The child checks that it used no CPU
+    // time to speak of while it waited.
+    term.pty
+        .write_all(b"\x1b[97u")
+        .expect("a key press is written");
+    term.run_until(Duration::from_secs(1), |_| false);
+    assert_eq!(term.frames, 2, "frames after a key press:\n{}", term.tail());
+    term.close();
+}
+
+/// The child process: shows frames until closed, asking for one on each key
+/// press when not drawing continuously.
+fn show_window(continuous: bool) {
+    let mut window = Window::builder()
+        .continuous(continuous)
+        .open()
+        .expect("the window opens");
+    let mut frame = 0;
+    let mut idle_since = None;
+    while let Some(event) = window.next_event() {
+        match event {
+            Event::Redraw => {
+                // A pixel changes in each frame, which keeps the frames cheap to encode.
+                let pixels = window.pixels();
+                let i = frame % pixels.len();
+                pixels[i] ^= 0xff_ffff;
+                frame += 1;
+                window.present().expect("the frame is presented");
+                idle_since = Some(cpu_time());
+            }
+            Event::Key(_) => {
+                if let Some(since) = idle_since {
+                    let cpu = cpu_time().saturating_sub(since);
+                    assert!(
+                        cpu < Duration::from_millis(100),
+                        "{cpu:?} of CPU time used while waiting for input"
+                    );
+                }
+                window.request_redraw();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// CPU time this process has used.
+fn cpu_time() -> Duration {
+    let mut usage = MaybeUninit::<libc::rusage>::uninit();
+    // SAFETY: the pointer is valid for the call.
+    let ret = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
+    assert_eq!(ret, 0, "getrusage failed: {}", io::Error::last_os_error());
+    // SAFETY: initialized by the successful getrusage above.
+    let usage = unsafe { usage.assume_init() };
+    let time = |t: libc::timeval| Duration::new(t.tv_sec as u64, t.tv_usec as u32 * 1000);
+    time(usage.ru_utime) + time(usage.ru_stime)
 }
 
 /// The terminal side of a pseudo-terminal, with the child process on the other side.
@@ -116,7 +151,8 @@ struct FakeTerminal {
 }
 
 impl FakeTerminal {
-    fn start() -> Self {
+    /// Starts the child process, which runs the test with this name.
+    fn start(test: &str) -> Self {
         let mut size = libc::winsize {
             ws_row: 24,
             ws_col: 80,
@@ -152,7 +188,7 @@ impl FakeTerminal {
         };
         let mut command = Command::new(std::env::current_exe().expect("the test has a path"));
         command
-            .args([TEST, "--exact", "--nocapture"])
+            .args([test, "--exact", "--nocapture"])
             .env(CHILD_ENV, "1")
             .env_remove("KITBUF_SNAPSHOT");
         // SAFETY: login_tty makes the pseudo-terminal the child's controlling
@@ -229,6 +265,31 @@ impl FakeTerminal {
             }
         }
         self.answered = self.written.len();
+    }
+
+    /// Closes the window with ctrl+c, and checks that the child exits and
+    /// restores the terminal.
+    fn close(&mut self) {
+        // Ctrl+c in the kitty keyboard protocol.
+        self.pty
+            .write_all(b"\x1b[99;5u")
+            .expect("ctrl+c is written");
+        self.run_until(Duration::from_secs(10), |t| {
+            matches!(t.child.try_wait(), Ok(Some(_)))
+        });
+        let status = self.child.try_wait().expect("the child can be waited for");
+        let status =
+            status.unwrap_or_else(|| panic!("no exit within 10 s of ctrl+c:\n{}", self.tail()));
+        assert!(
+            status.success(),
+            "the child failed ({status}):\n{}",
+            self.tail()
+        );
+        assert!(
+            self.contains(b"a=d,d=I") && self.contains(b"\x1b[?1049l"),
+            "the image was not deleted or the alternate screen not left:\n{}",
+            self.tail()
+        );
     }
 
     fn contains(&self, bytes: &[u8]) -> bool {

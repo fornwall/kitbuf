@@ -16,22 +16,22 @@ use kitbuf::{Event, Key, Window, rgb};
 fn main() -> std::io::Result<()> {
     let mut window = Window::builder().scale(3).show_fps(true).open()?;
     let mut t = 0u32;
-    while window.is_open() {
-        for event in window.events() {
-            match event {
-                Event::Key(k) if k.key == Key::Escape => window.dialog("Quit?"),
-                Event::Dialog { ok: true } => window.close(),
-                _ => {}
+    while let Some(event) = window.next_event() {
+        match event {
+            Event::Key(k) if k.key == Key::Escape => window.dialog("Quit?"),
+            Event::Dialog { ok: true } => break,
+            Event::Redraw => {
+                let (width, _) = window.size();
+                for (i, pixel) in window.pixels().iter_mut().enumerate() {
+                    let (x, y) = ((i % width) as u32, (i / width) as u32);
+                    *pixel = rgb((x + t) as u8, (y + t) as u8, 128);
+                }
+                window.text(1, 0, "hello from the terminal");
+                window.present()?;
+                t += 1;
             }
+            _ => {}
         }
-        let (width, _) = window.size();
-        for (i, pixel) in window.pixels().iter_mut().enumerate() {
-            let (x, y) = ((i % width) as u32, (i / width) as u32);
-            *pixel = rgb((x + t) as u8, (y + t) as u8, 128);
-        }
-        window.text(1, 0, "hello from the terminal");
-        window.present()?;
-        t += 1;
     }
     Ok(())
 }
@@ -41,14 +41,15 @@ fn main() -> std::io::Result<()> {
 
 | | |
 |---|---|
-| `Window::open()`, `Window::builder()` | Enter the alternate screen. Builder options: `scale` (default 2), `max_fps` (default 60), `show_fps`, `background`. |
+| `Window::open()`, `Window::builder()` | Enter the alternate screen. Builder options: `scale` (default 2), `max_fps` (default 60), `continuous` (default true), `show_fps`, `background`. |
+| `next_event()` | Waits for `Event::Redraw` (time to draw a frame), `Key` (press, repeat, release), `Mouse` (canvas pixel position), `Resize`, `Focus` or `Dialog`. `None` after ctrl+c. |
+| `set_continuous(false)`, `request_redraw()` | Redraw only when asked, and use no CPU while waiting for input. |
 | `size()`, `pixels()` | Canvas size and `0x00RRGGBB` pixels, kept between frames. |
-| `events()` | `Event::Key` (press, repeat, release), `Mouse` (canvas pixel position), `Resize`, `Focus`, `Dialog`. |
 | `is_key_down(key)`, `mouse_pos()` | Polled input state. |
 | `text(col, row, text)` | Text over the canvas for the next frame, styled with `Text`. |
 | `dialog(message)` | OK / Cancel dialog, answered with `Event::Dialog { ok }`. |
-| `present()` | Show the frame, paced to `max_fps` and to the terminal. |
-| `set_scale`, `set_show_fps`, `cells`, `close`, `is_open` | Ctrl+C closes the window; dropping it restores the terminal. |
+| `present()` | Show the frame drawn on `Event::Redraw`. |
+| `set_scale`, `set_show_fps`, `cells` | Dropping the window restores the terminal. |
 
 ## Examples
 
@@ -71,9 +72,10 @@ PNG after `KITBUF_SNAPSHOT_FRAMES` frames (default 60) at `KITBUF_SNAPSHOT_SIZE`
   parallel per horizontal band and sent as in-place frame edits (`a=f`) inside
   synchronized output (mode 2026). Unchanged frames send nothing. zlib level 6
   favors size over speed, since bandwidth limits frame rates over ssh.
-- **Flow control:** each frame ends with a device status request. `present`
-  waits until fewer than two frames are unanswered, so a slow link lowers the
-  frame rate instead of adding latency.
+- **Flow control:** each frame ends with a device status request.
+  `Event::Redraw` waits until fewer than two frames are unanswered and all
+  input is handled, so a slow link lowers the frame rate instead of adding
+  latency.
 - **Text:** terminal cells, diffed against the previous frame.
 - **Exit:** deletes the image, restores changed modes and waits for pending
   replies. Panics are not handled: with `panic = "abort"`, run `reset`.
