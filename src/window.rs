@@ -446,7 +446,7 @@ impl Window {
                 };
                 std::fs::write(
                     &snapshot.path,
-                    kitty::encode(&self.pixels, self.width, rect, None).0,
+                    kitty::png(&self.pixels, self.width, rect, kitty::UP),
                 )?;
             }
             return Ok(());

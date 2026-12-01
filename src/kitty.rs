@@ -25,6 +25,12 @@ const Z_INDEX: i32 = i32::MIN / 2 - 1;
 const MIN_BAND_HEIGHT: usize = 64;
 /// Frames between comparisons of the PNG filters in each band.
 const COMPARE_EVERY: usize = 8;
+/// PNG filter types: none, sub (difference to the pixel on the left) and up
+/// (difference to the pixel above). Up suits gradients, sub horizontal ones,
+/// and none can be best for areas with few colors.
+const NONE: u8 = 0;
+const SUB: u8 = 1;
+pub(crate) const UP: u8 = 2;
 
 /// A rectangle in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,8 +100,8 @@ pub(crate) struct Renderer {
     /// The last frame sent, used to find what changed.
     prev: Vec<u32>,
     threads: usize,
-    /// Per band, whether the up filter compressed best when last compared.
-    up: [bool; MAX_BANDS],
+    /// Per band, the PNG filter that compressed best when last compared.
+    filters: [u8; MAX_BANDS],
     frames: usize,
 }
 
@@ -106,7 +112,7 @@ impl Renderer {
             next_id: FIRST_ID,
             prev: Vec::new(),
             threads: crate::sys::cpus(),
-            up: [true; MAX_BANDS],
+            filters: [UP; MAX_BANDS],
             frames: 0,
         }
     }
@@ -142,7 +148,7 @@ impl Renderer {
                     w: width,
                     h: height,
                 };
-                let blank = png(&vec![0; width * height], width, rect, false);
+                let blank = png(&vec![0; width * height], width, rect, NONE);
                 out.extend_from_slice(b"\x1b[2J\x1b[H");
                 let keys = format!("a=T,i={id},p=1,f=100,c={cols},r={rows},C=1,z={Z_INDEX},q=2");
                 command(out, &keys, "q=2", &blank);
@@ -176,14 +182,25 @@ impl Renderer {
             .collect();
 
         // A band tends to keep showing the same kind of content, and so to
-        // compress best with the same filter: compare them only now and then.
-        let compare = fresh || self.frames.is_multiple_of(COMPARE_EVERY);
+        // compress best with the same filter: now and then, try one of the
+        // others in turn, and keep whichever compresses better.
+        let round = self.frames / COMPARE_EVERY;
+        let compare = self.frames.is_multiple_of(COMPARE_EVERY);
         self.frames = self.frames.wrapping_add(1);
-        let (up, frame) = (self.up, &pixels);
+        let (filters, frame) = (self.filters, &pixels);
         let encode_band = move |(band, rect): (usize, Rect)| {
-            encode(frame, width, rect, (!compare).then_some(up[band]))
+            let filter = filters[band];
+            let data = png(frame, width, rect, filter);
+            if compare {
+                let other = (filter + 1 + (round % 2) as u8) % 3;
+                let alternative = png(frame, width, rect, other);
+                if alternative.len() < data.len() {
+                    return (alternative, other);
+                }
+            }
+            (data, filter)
         };
-        let mut encoded = vec![(Vec::new(), false); dirty.len()];
+        let mut encoded = vec![(Vec::new(), NONE); dirty.len()];
         thread::scope(|s| {
             // Threads encode all bands but the first, which this thread does.
             let mut bands = encoded.iter_mut().zip(&dirty);
@@ -195,8 +212,8 @@ impl Renderer {
                 *slot = encode_band(band);
             }
         });
-        for (&(band, rect), (data, up)) in dirty.iter().zip(encoded) {
-            self.up[band] = up;
+        for (&(band, rect), (data, filter)) in dirty.iter().zip(encoded) {
+            self.filters[band] = filter;
             let keys = format!("a=f,i={id},r=1,x={},y={},f=100,X=1,q=2", rect.x, rect.y);
             command(out, &keys, "a=f,q=2", &data);
         }
@@ -285,32 +302,9 @@ fn png_chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc.to_be_bytes());
 }
 
-/// Encodes a rectangle of `0x00RRGGBB` pixels as a PNG, with the up filter
-/// or none as `up` says, or else whichever is smaller. Returns whether the
-/// up filter was used.
-pub(crate) fn encode(
-    pixels: &[u32],
-    stride: usize,
-    rect: Rect,
-    up: Option<bool>,
-) -> (Vec<u8>, bool) {
-    if let Some(up) = up {
-        return (png(pixels, stride, rect, up), up);
-    }
-    // The up filter suits gradients, while no filter can be better for areas
-    // with few colors.
-    let up = png(pixels, stride, rect, true);
-    let plain = png(pixels, stride, rect, false);
-    if plain.len() < up.len() {
-        (plain, false)
-    } else {
-        (up, true)
-    }
-}
-
-/// Encodes a rectangle of `0x00RRGGBB` pixels as an RGB PNG, with every row
-/// either unfiltered or with the "up" filter.
-fn png(pixels: &[u32], stride: usize, rect: Rect, up: bool) -> Vec<u8> {
+/// Encodes a rectangle of `0x00RRGGBB` pixels as an RGB PNG, with the same
+/// filter type for every row.
+pub(crate) fn png(pixels: &[u32], stride: usize, rect: Rect, filter: u8) -> Vec<u8> {
     let row_len = rect.w * 3;
     let mut filtered = Vec::with_capacity((row_len + 1) * rect.h);
     let mut prev = vec![0; row_len];
@@ -320,12 +314,15 @@ fn png(pixels: &[u32], stride: usize, rect: Rect, up: bool) -> Vec<u8> {
         for (dst, &p) in cur.as_chunks_mut::<3>().0.iter_mut().zip(row) {
             dst.copy_from_slice(&p.to_be_bytes()[1..]);
         }
-        if up {
-            filtered.push(2);
-            filtered.extend(cur.iter().zip(&prev).map(|(c, p)| c.wrapping_sub(*p)));
-        } else {
-            filtered.push(0);
-            filtered.extend_from_slice(&cur);
+        filtered.push(filter);
+        match filter {
+            UP => filtered.extend(cur.iter().zip(&prev).map(|(c, p)| c.wrapping_sub(*p))),
+            SUB => {
+                // The first pixel has nothing on its left.
+                filtered.extend_from_slice(&cur[..3]);
+                filtered.extend(cur[3..].iter().zip(&cur).map(|(c, l)| c.wrapping_sub(*l)));
+            }
+            _ => filtered.extend_from_slice(&cur),
         }
         std::mem::swap(&mut prev, &mut cur);
     }
@@ -380,9 +377,18 @@ mod tests {
         };
         // Up filtered rows: 0x445566, then 0xaabbcc - 0x445566 bytewise.
         let up = [2, 0x44, 0x55, 0x66, 2, 0x66, 0x66, 0x66];
-        assert_eq!(inflate(&png(&pixels, 2, rect, true)), up);
+        assert_eq!(inflate(&png(&pixels, 2, rect, UP)), up);
         let plain = [0, 0x44, 0x55, 0x66, 0, 0xaa, 0xbb, 0xcc];
-        assert_eq!(inflate(&png(&pixels, 2, rect, false)), plain);
+        assert_eq!(inflate(&png(&pixels, 2, rect, NONE)), plain);
+        // A sub filtered row: 0x112233, then 0x445566 - 0x112233 bytewise.
+        let row = Rect {
+            x: 0,
+            w: 2,
+            h: 1,
+            ..rect
+        };
+        let sub = [1, 0x11, 0x22, 0x33, 0x33, 0x33, 0x33];
+        assert_eq!(inflate(&png(&pixels, 2, row, SUB)), sub);
     }
 
     #[test]
