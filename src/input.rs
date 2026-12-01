@@ -116,8 +116,9 @@ pub struct Mods {
     pub ctrl: bool,
     /// Alt / option is held.
     pub alt: bool,
-    /// Super / command / windows is held.
-    pub logo: bool,
+    /// Super / command / windows is held, as for [`Key::Super`]. Named with
+    /// a suffix since `super` is a keyword.
+    pub super_key: bool,
 }
 
 /// A mouse event.
@@ -288,7 +289,7 @@ const fn ctrl() -> Mods {
         shift: false,
         ctrl: true,
         alt: false,
-        logo: false,
+        super_key: false,
     }
 }
 
@@ -498,7 +499,7 @@ fn mouse(p: &Params<'_>, release: bool) -> Option<Input> {
         shift: code & 4 != 0,
         alt: code & 8 != 0,
         ctrl: code & 16 != 0,
-        logo: false,
+        super_key: false,
     };
     let low = code & 3;
     let kind = if code & 64 != 0 {
@@ -535,7 +536,7 @@ fn mods_and_state(p: &Params<'_>) -> (Mods, KeyState) {
         shift: bits & 1 != 0,
         alt: bits & 2 != 0,
         ctrl: bits & 4 != 0,
-        logo: bits & 8 != 0,
+        super_key: bits & 8 != 0,
     };
     let state = match p.get(1, 1) {
         Some(2) => KeyState::Repeat,
@@ -645,7 +646,7 @@ mod tests {
         shift: false,
         ctrl: false,
         alt: false,
-        logo: false,
+        super_key: false,
     };
     const SHIFT: Mods = Mods {
         shift: true,
