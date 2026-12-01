@@ -73,7 +73,9 @@ PNG after `KITBUF_SNAPSHOT_FRAMES` frames (default 60) at `KITBUF_SNAPSHOT_SIZE`
   synchronized output (mode 2026). Unchanged frames send nothing. Regions with
   at most 256 colors are sent as indices into a sorted palette, packed into 1,
   2, 4 or 8 bits per pixel, which can halve their size. zlib level 6 favors
-  size over speed, since bandwidth limits frame rates over ssh.
+  size over speed, since bandwidth limits frame rates over ssh. The protocol
+  sends images as base64, which `ssh -C` mostly compresses away: it cuts the
+  bytes sent by 25-30%.
 - **Flow control:** each frame ends with a device status request.
   `Event::Redraw` waits until fewer than two frames are unanswered and all
   input is handled, so a slow link lowers the frame rate instead of adding
