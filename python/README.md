@@ -61,16 +61,3 @@ window.present(pixels)
 
 For Skia, wrap the same buffer in a raster surface using BGRA8888 and opaque
 alpha. Both drawing libraries are optional. [Skia raster surfaces](https://skia-python.github.io/skia-python/reference/skia.Surfaces.html#skia.Surfaces.MakeRasterDirect)
-
-## Development
-
-The extension uses PyO3 and maturin. With a virtual environment active and
-Rust installed, run these commands from the repository root.
-
-```sh
-python -m pip install ./python
-python -I -m unittest discover -s python/tests
-```
-
-For a headless run, set `KITBUF_SNAPSHOT=frame.png` and
-`KITBUF_SNAPSHOT_FRAMES=1` to write the first frame to disk.
