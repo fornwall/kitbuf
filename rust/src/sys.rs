@@ -153,7 +153,7 @@ impl Tty {
                 return Err(io::ErrorKind::TimedOut.into());
             }
             if !write_some(&self.file, &mut bytes)? {
-                wait(&self.file, Interest::Write, left)?;
+                wait_writable(&self.file, left)?;
             }
         }
         Ok(())
@@ -185,16 +185,17 @@ pub(crate) fn write_some(mut file: &File, bytes: &mut &[u8]) -> io::Result<bool>
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Interest {
+enum Interest {
     Read,
     Write,
 }
 
-/// A signal wakes the caller so it can check its deadline again.
-pub(crate) fn wait(file: &File, interest: Interest, timeout: Duration) -> io::Result<bool> {
-    match wait_fd(file.as_raw_fd(), interest, None, timeout) {
-        Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(false),
-        result => result.map(|[ready, _]| ready),
+/// Waits up to `timeout` for room to write. A signal ends the wait early,
+/// so that the caller can check its deadline again.
+pub(crate) fn wait_writable(file: &File, timeout: Duration) -> io::Result<()> {
+    match wait_fd(file.as_raw_fd(), Interest::Write, None, timeout) {
+        Err(e) if e.kind() != io::ErrorKind::Interrupted => Err(e),
+        _ => Ok(()),
     }
 }
 

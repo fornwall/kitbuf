@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::input::{Event, Input, Key, KeyEvent, KeyState, MouseEvent, Parser, RawMouse};
 use crate::kitty::{self, Layout, Renderer};
 use crate::overlay::{Dialog, Overlay, Text};
-use crate::sys::{self, Interest, TermSize, Tty, Wake};
+use crate::sys::{self, TermSize, Tty, Wake};
 
 /// Frames sent but not yet acknowledged by the terminal before `present` blocks.
 /// Two lets the next frame travel while the terminal handles the last one,
@@ -993,7 +993,7 @@ fn write_bytes(file: &File, queue: &Mutex<Queue>, mut bytes: &[u8]) -> io::Resul
             continue;
         }
         drop(state);
-        sys::wait(file, Interest::Write, Duration::from_millis(250))?;
+        sys::wait_writable(file, Duration::from_millis(250))?;
     }
     Ok(())
 }
