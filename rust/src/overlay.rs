@@ -185,11 +185,7 @@ impl Overlay {
     }
 
     /// Draws text starting at a cell, clipped to the screen. Each char takes one cell.
-    pub(crate) fn put(&mut self, col: i32, row: i32, text: Text<'_>) {
-        self.put_str(col, row, text.text, text.style);
-    }
-
-    fn put_str(&mut self, col: i32, row: i32, text: &str, style: Style) {
+    pub(crate) fn put(&mut self, col: i32, row: i32, Text { text, style }: Text<'_>) {
         // The byte length bounds the number of cells even for non-ASCII text.
         let cells = self.cells(row, col, text.len());
         let skip = col.min(0).unsigned_abs() as usize;
@@ -337,9 +333,9 @@ impl Dialog {
                 visible[visible.len() - 1].ch = right_ch;
             }
         }
-        let text = Style::colors(DIALOG_FG, DIALOG_BG, 0);
+        let style = Style::colors(DIALOG_FG, DIALOG_BG, 0);
         for (i, line) in self.message.lines().enumerate() {
-            overlay.put_str(l.col + 3, l.row + 2 + i as i32, line, text);
+            overlay.put(l.col + 3, l.row + 2 + i as i32, Text { text: line, style });
         }
         let focused = Style::colors(DIALOG_BG, DIALOG_BORDER, BOLD);
         let normal = Style::colors(DIALOG_FG, BUTTON_BG, 0);
@@ -349,7 +345,7 @@ impl Dialog {
             } else {
                 normal
             };
-            overlay.put_str(col, l.button_row, label, style);
+            overlay.put(col, l.button_row, Text { text: label, style });
         }
     }
 
