@@ -230,7 +230,9 @@ impl Parser {
         while !rest.is_empty()
             && let Step::Done(len, input) = parse_one(rest)
         {
-            out.extend(input);
+            if let Some(input) = input {
+                out.push(input);
+            }
             rest = &rest[len..];
         }
         self.buf.drain(..self.buf.len() - rest.len());
@@ -376,27 +378,6 @@ fn string_input(kind: u8, body: &[u8]) -> Option<Input> {
     })
 }
 
-/// A parsed control sequence parameter list: `;` separated fields of `:` separated values.
-struct Params<'a>(&'a str);
-
-impl Params<'_> {
-    fn field(&self, index: usize) -> &str {
-        self.0.split(';').nth(index).unwrap_or("")
-    }
-
-    /// Sub value of a field, or `None` if missing or empty.
-    fn get(&self, index: usize, sub: usize) -> Option<u32> {
-        self.field(index)
-            .split(':')
-            .nth(sub)
-            .and_then(|v| v.parse().ok())
-    }
-
-    fn or(&self, index: usize, default: u32) -> u32 {
-        self.get(index, 0).unwrap_or(default)
-    }
-}
-
 fn parse_csi(b: &[u8]) -> Step {
     let mut i = 2;
     let prefix = match b.get(i) {
@@ -422,22 +403,60 @@ fn parse_csi(b: &[u8]) -> Step {
     if !(0x40..=0x7e).contains(&fin) {
         return Step::Done(len, None);
     }
-    let params = Params(std::str::from_utf8(&b[params_start..params_end]).unwrap_or(""));
+    let params = &b[params_start..params_end];
     let intermediates = &b[params_end..i];
-    Step::Done(len, csi_input(prefix, &params, intermediates, fin))
+    Step::Done(len, csi_input(prefix, params, intermediates, fin))
 }
 
-fn csi_input(prefix: Option<u8>, p: &Params<'_>, intermediates: &[u8], fin: u8) -> Option<Input> {
+fn fields(bytes: &[u8], separator: u8) -> impl Iterator<Item = &[u8]> {
+    bytes.split(move |&b| b == separator)
+}
+
+fn number(bytes: &[u8]) -> Option<u32> {
+    let mut value = 0u32;
+    for &byte in bytes {
+        let digit = byte.wrapping_sub(b'0');
+        if digit > 9 {
+            return None;
+        }
+        value = value.checked_mul(10)?.checked_add(u32::from(digit))?;
+    }
+    (!bytes.is_empty()).then_some(value)
+}
+
+fn first_number(field: &[u8]) -> Option<u32> {
+    number(fields(field, b':').next()?)
+}
+
+fn csi_input(prefix: Option<u8>, params: &[u8], intermediates: &[u8], fin: u8) -> Option<Input> {
+    let mut params = fields(params, b';');
+    let mut next = || first_number(params.next()?);
     match (prefix, intermediates, fin) {
-        (Some(b'<'), [], b'M' | b'm') => mouse(p, fin == b'm'),
+        (Some(b'<'), [], b'M' | b'm') => mouse(next()?, next()?, next()?, fin == b'm'),
         (Some(b'?'), [], b'u') => Some(Input::KeyboardFlags),
         (Some(b'?'), [], b'c') => Some(Input::DeviceAttributes),
         (Some(b'?'), [b'$'], b'y') => Some(Input::Mode {
-            mode: p.or(0, 0),
-            status: p.or(1, 0),
+            mode: next().unwrap_or(0),
+            status: next().unwrap_or(0),
         }),
-        (None, [], b'n') if p.or(0, 1) == 0 => Some(Input::StatusOk),
-        (None, [], b't') => window_report(p),
+        (None, [], b'n') if next() == Some(0) => Some(Input::StatusOk),
+        (None, [], b't') => {
+            let code = next()?;
+            let mut size = || u16::try_from(next().unwrap_or(0)).unwrap_or(u16::MAX);
+            match code {
+                48 => Some(Input::Resize(TermSize {
+                    rows: size(),
+                    cols: size(),
+                    height_px: size(),
+                    width_px: size(),
+                })),
+                6 => Some(Input::CellSize {
+                    height: size(),
+                    width: size(),
+                }),
+                _ => None,
+            }
+        }
         (None, [], b'I') => Some(Input::Focus(true)),
         (None, [], b'O') => Some(Input::Focus(false)),
         (None, [], b'Z') => {
@@ -447,46 +466,41 @@ fn csi_input(prefix: Option<u8>, p: &Params<'_>, intermediates: &[u8], fin: u8) 
             };
             Some(key_press(Key::Tab, mods, None))
         }
-        (None, [], b'u') => kitty_key(p),
         (None, [], _) => {
-            let key = if fin == b'~' {
-                tilde_key(p.or(0, 0))
+            let first = params.next()?;
+            let key = match fin {
+                b'u' => kitty_code(first_number(first)?),
+                b'~' => tilde_key(first_number(first)?)?,
+                _ => letter_key(fin)?,
+            };
+            let (mods, state) = mods_and_state(params.next().unwrap_or_default());
+            let text = if fin == b'u' {
+                params.next().and_then(key_text)
             } else {
-                letter_key(fin)
-            }?;
-            let (mods, state) = mods_and_state(p);
+                None
+            };
             Some(Input::Key(KeyEvent {
                 key,
                 mods,
                 state,
-                text: None,
+                text,
             }))
         }
         _ => None,
     }
 }
 
-fn window_report(p: &Params<'_>) -> Option<Input> {
-    let n = |i| u16::try_from(p.or(i, 0)).unwrap_or(u16::MAX);
-    match p.or(0, 0) {
-        48 => Some(Input::Resize(TermSize {
-            rows: n(1),
-            cols: n(2),
-            height_px: n(3),
-            width_px: n(4),
-        })),
-        6 => Some(Input::CellSize {
-            height: n(1),
-            width: n(2),
-        }),
-        _ => None,
+fn key_text(field: &[u8]) -> Option<String> {
+    let mut text = String::new();
+    for code in fields(field, b':') {
+        if let Some(ch) = number(code).and_then(char::from_u32) {
+            text.push(ch);
+        }
     }
+    (!text.is_empty()).then_some(text)
 }
 
-fn mouse(p: &Params<'_>, release: bool) -> Option<Input> {
-    let code = p.get(0, 0)?;
-    let x = p.get(1, 0)?;
-    let y = p.get(2, 0)?;
+const fn mouse(code: u32, x: u32, y: u32, release: bool) -> Option<Input> {
     let mods = Mods {
         shift: code & 4 != 0,
         alt: code & 8 != 0,
@@ -522,15 +536,16 @@ fn mouse(p: &Params<'_>, release: bool) -> Option<Input> {
     Some(Input::Mouse(RawMouse { kind, x, y, mods }))
 }
 
-fn mods_and_state(p: &Params<'_>) -> (Mods, KeyState) {
-    let bits = p.get(1, 0).unwrap_or(1).saturating_sub(1);
+fn mods_and_state(field: &[u8]) -> (Mods, KeyState) {
+    let mut values = fields(field, b':').map(number);
+    let bits = values.next().flatten().unwrap_or(1).saturating_sub(1);
     let mods = Mods {
         shift: bits & 1 != 0,
         alt: bits & 2 != 0,
         ctrl: bits & 4 != 0,
         super_key: bits & 8 != 0,
     };
-    let state = match p.get(1, 1) {
+    let state = match values.next().flatten() {
         Some(2) => KeyState::Repeat,
         Some(3) => KeyState::Release,
         _ => KeyState::Press,
@@ -607,23 +622,6 @@ fn kitty_code(code: u32) -> Key {
     }
 }
 
-fn kitty_key(p: &Params<'_>) -> Option<Input> {
-    let key = kitty_code(p.get(0, 0)?);
-    let (mods, state) = mods_and_state(p);
-    let text: String = p
-        .field(2)
-        .split(':')
-        .filter_map(|c| c.parse().ok().and_then(char::from_u32))
-        .collect();
-    let text = (!text.is_empty()).then_some(text);
-    Some(Input::Key(KeyEvent {
-        key,
-        mods,
-        state,
-        text,
-    }))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -687,6 +685,20 @@ mod tests {
                 (Key::Char('c'), CTRL, Press, None),
                 (Key::Char('b'), ALT, Press, Some("b")),
             ]
+        );
+    }
+
+    #[test]
+    fn key_subvalues_keep_their_positions() {
+        let out = parse(b"\x1b[4294967296u\x1b[97:65;:2;65::4294967296:128512u");
+        assert_eq!(
+            out,
+            [Input::Key(KeyEvent {
+                key: Key::Char('a'),
+                mods: NONE,
+                state: KeyState::Repeat,
+                text: Some("A\u{1f600}".into()),
+            })]
         );
     }
 
