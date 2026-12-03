@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Read as _, Write as _};
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -205,29 +205,20 @@ struct Term {
     in_flight: usize,
     /// When the last frame was sent.
     sent_at: Instant,
-    queue: Arc<Queue>,
+    queue: Arc<Mutex<Queue>>,
     writer: Option<JoinHandle<io::Result<()>>>,
 }
 
 /// Hands jobs to the writer thread, and pixel buffers back for reuse.
 #[derive(Debug, Default)]
 struct Queue {
-    state: Mutex<Queued>,
-    /// Notified when a job is added.
-    added: Condvar,
-}
-
-#[derive(Debug, Default)]
-struct Queued {
-    jobs: Vec<Job>,
+    jobs: VecDeque<Job>,
     /// A pixel buffer the writer is done with, or an empty one.
     spare: Vec<u32>,
 }
 
-impl Queue {
-    fn lock(&self) -> MutexGuard<'_, Queued> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+fn lock_queue(queue: &Mutex<Queue>) -> MutexGuard<'_, Queue> {
+    queue.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[derive(Debug)]
@@ -454,9 +445,8 @@ impl Window {
         let Some(term) = &mut self.term else {
             return Ok(());
         };
-        let mut pixels = std::mem::take(&mut term.queue.lock().spare);
-        pixels.clear();
-        pixels.extend_from_slice(&self.pixels);
+        let mut pixels = std::mem::take(&mut lock_queue(&term.queue).spare);
+        pixels.clone_from(&self.pixels);
         let job = Job::Frame {
             pixels,
             layout,
@@ -884,9 +874,11 @@ impl Term {
 
     /// Hands a job to the writer thread, failing with its error if it stopped.
     fn send(&mut self, job: Job) -> io::Result<()> {
-        if self.writer.as_ref().is_some_and(|w| !w.is_finished()) {
-            self.queue.lock().jobs.push(job);
-            self.queue.added.notify_one();
+        if let Some(writer) = &self.writer
+            && !writer.is_finished()
+        {
+            lock_queue(&self.queue).jobs.push_back(job);
+            writer.thread().unpark();
             return Ok(());
         }
         match self.writer.take().map(JoinHandle::join) {
@@ -926,40 +918,37 @@ impl Term {
 }
 
 /// The writer thread: encodes frames and writes everything to the terminal.
-fn writer(mut file: File, queue: &Queue) -> io::Result<()> {
+fn writer(mut file: File, queue: &Mutex<Queue>) -> io::Result<()> {
     let mut renderer = Renderer::new();
     let mut out = Vec::new();
     loop {
-        let jobs = std::mem::take(
-            &mut queue
-                .added
-                .wait_while(queue.lock(), |q| q.jobs.is_empty())
-                .unwrap_or_else(PoisonError::into_inner)
-                .jobs,
-        );
-        for job in jobs {
-            out.clear();
-            match job {
-                Job::Frame {
-                    pixels,
-                    layout,
-                    text,
-                } => {
-                    out.extend_from_slice(b"\x1b[?2026h");
-                    let old = renderer.frame(pixels, layout, &mut out);
-                    queue.lock().spare = old;
-                    out.extend_from_slice(&text);
-                    // Synchronized update end, then a status request whose answer
-                    // tells that the terminal has processed the frame.
-                    out.extend_from_slice(b"\x1b[?2026l\x1b[5n");
-                    file.write_all(&out)?;
+        let job = lock_queue(queue).jobs.pop_front();
+        let Some(job) = job else {
+            // An unpark before this call leaves a token, so a new job cannot be missed.
+            thread::park();
+            continue;
+        };
+        out.clear();
+        match job {
+            Job::Frame {
+                pixels,
+                layout,
+                text,
+            } => {
+                out.extend_from_slice(b"\x1b[?2026h");
+                let old = renderer.frame(pixels, layout, &mut out);
+                lock_queue(queue).spare = old;
+                out.extend_from_slice(&text);
+                // Synchronized update end, then a status request whose answer
+                // tells that the terminal has processed the frame.
+                out.extend_from_slice(b"\x1b[?2026l\x1b[5n");
+                file.write_all(&out)?;
+            }
+            Job::Close => {
+                if let Some(id) = renderer.image_id() {
+                    kitty::delete(&mut out, id);
                 }
-                Job::Close => {
-                    if let Some(id) = renderer.image_id() {
-                        kitty::delete(&mut out, id);
-                    }
-                    return file.write_all(&out);
-                }
+                return file.write_all(&out);
             }
         }
     }
