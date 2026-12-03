@@ -25,16 +25,11 @@ const CHILD_ENV: &str = "KITBUF_TEST_CHILD";
 /// The request kitbuf sends after each frame.
 const FRAME_END: &[u8] = b"\x1b[5n";
 /// Requests the fake terminal answers, besides kitty graphics commands.
-const REPLIES: [(&[u8], &[u8]); 7] = [
+const REPLIES: [(&[u8], &[u8]); 4] = [
     // Kitty keyboard protocol flags.
     (b"\x1b[?u", b"\x1b[?0u"),
-    // SGR-pixel mouse reporting and in-band resize reports: both supported.
-    (b"\x1b[?1016$p", b"\x1b[?1016;2$y"),
+    // In-band resizes let an idle window sleep until input arrives.
     (b"\x1b[?2048$p", b"\x1b[?2048;2$y"),
-    // Cell size: 20 pixels high and 10 wide.
-    (b"\x1b[16t", b"\x1b[6;20;10t"),
-    // Terminal name and version.
-    (b"\x1b[>0q", b"\x1bP>|fake(1.0)\x1b\\"),
     // Device attributes.
     (b"\x1b[c", b"\x1b[?62;22c"),
     // Device status: the frame has been processed.
@@ -53,7 +48,7 @@ fn continuous_window_keeps_drawing() {
     // waiting for input blocks instead of timing out, as it does when `poll`
     // wrongly reports input.
     let before = term.frames;
-    term.run_until(Duration::from_secs(1), |_| false);
+    term.run_until(Duration::from_secs(1), |t| t.frames >= before + 10);
     let frames = term.frames - before;
     assert!(
         frames >= 10,
@@ -92,18 +87,13 @@ fn show_window(continuous: bool) {
         .continuous(continuous)
         .open()
         .expect("the window opens");
-    let mut frame = 0;
     let mut idle_since = None;
     while let Some(event) = window.next_event() {
         match event {
             Event::Redraw => {
-                // A pixel changes in each frame, which keeps the frames cheap to encode.
-                let pixels = window.pixels();
-                let i = frame % pixels.len();
-                pixels[i] ^= 0xff_ffff;
-                frame += 1;
+                window.pixels()[0] ^= 0xff_ffff;
                 window.present().expect("the frame is presented");
-                idle_since = Some(cpu_time());
+                idle_since = (!continuous).then(cpu_time);
             }
             Event::Key(_) => {
                 if let Some(since) = idle_since {
@@ -169,7 +159,7 @@ impl FakeTerminal {
         };
         assert_eq!(ret, 0, "openpty failed: {}", io::Error::last_os_error());
         // SAFETY: openpty opened it, and nothing else owns it.
-        let pty = File::from(unsafe { OwnedFd::from_raw_fd(pty) });
+        let pty = unsafe { File::from_raw_fd(pty) };
         // SAFETY: as above.
         let tty = unsafe { OwnedFd::from_raw_fd(tty) };
 
@@ -247,10 +237,10 @@ impl FakeTerminal {
                 self.frames += usize::from(request == FRAME_END);
                 self.pty.write_all(answer).expect("the answer is written");
             } else if byte == b';'
-                && let Some(header) = seq.strip_prefix(b"\x1b_G")
+                && let Some(header) = seq.strip_circumfix(b"\x1b_G", b";")
             {
                 // Graphics commands with an image id and no quiet flag expect a reply.
-                let keys = std::str::from_utf8(&header[..header.len() - 1]).expect("ASCII header");
+                let keys = str::from_utf8(header).expect("ASCII header");
                 let mut keys = keys.split(',');
                 if !keys.clone().any(|k| k.starts_with("q="))
                     && let Some(id) = keys.find_map(|k| k.strip_prefix("i="))
