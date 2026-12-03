@@ -50,7 +50,7 @@ fn main() -> std::io::Result<()> {
 
 ## API
 
-- `Window::open(options)`: Enter the alternate screen, until the window is dropped. `WindowOptions` fields: `scale` (default 2), `max_fps` (default 60), `continuous` (default true), `show_fps`, `background`.
+- `Window::open(options)`: Enter the alternate screen, until the window is dropped. Fails with `ErrorKind::Unsupported` if the terminal lacks a capability. `WindowOptions` fields: `scale` (default 2), `max_fps` (default 60), `continuous` (default true), `show_fps`, `background`.
 - `next_event()`: Waits for `Event::Redraw` (time to draw a frame), `Key` (press, repeat, release), `Mouse` (canvas pixel position), `Resize`, `Focus`, `Dialog` or `Wake`. `None` after ctrl+c, an error if the terminal fails.
 - `set_continuous(false)`, `request_redraw()`: Redraw only when asked, and use no CPU while waiting for input.
 - `size()`, `pixels()`: Canvas size and `0x00RRGGBB` pixels, kept between frames.

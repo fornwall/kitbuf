@@ -205,9 +205,12 @@ impl Window {
     ///
     /// # Errors
     ///
-    /// Fails if there is no terminal, or if it does not support the kitty
-    /// graphics protocol with animation and the kitty keyboard protocol
-    /// (Ghostty 1.4+ and kitty 0.49+ do).
+    /// Fails with [`io::ErrorKind::Unsupported`] if the terminal lacks
+    /// something kitbuf needs: the kitty graphics protocol with animation,
+    /// the kitty keyboard protocol (Ghostty 1.4+ and kitty 0.49+ have both),
+    /// or reporting its size in pixels. Check for that kind to fall back to
+    /// output without kitbuf. Other errors mean that there is no terminal, or
+    /// that it failed or did not answer.
     pub fn open(options: WindowOptions) -> io::Result<Self> {
         let scale = options.scale.max(1);
         // Made before the terminal is set up, which only a window restores.
