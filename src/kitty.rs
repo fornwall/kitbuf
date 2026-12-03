@@ -324,62 +324,69 @@ pub(crate) fn png(pixels: &[u32], stride: usize, rect: Rect, filter: u8) -> Vec<
     // Filters work on bytes, with whole pixels to the left when they fit.
     let bpp = bits.div_ceil(8);
     let row_len = (rect.w * bits).div_ceil(8);
-    let mut filtered = Vec::with_capacity((row_len + 1) * rect.h);
-    let mut prev = vec![0; row_len];
-    let mut cur = vec![0; row_len];
-    for row in rows {
-        match &palette {
-            Some(colors) => {
-                cur.fill(0);
-                let mut last = (colors[0], 0);
-                for (x, &p) in row.iter().enumerate() {
-                    if p != last.0 {
-                        last = (p, colors.partition_point(|&c| c < p) as u8);
-                    }
-                    let bit = x * bits;
-                    cur[bit / 8] |= last.1 << (8 - bits - bit % 8);
+    let mut scanlines = vec![0; (row_len + 1) * rect.h];
+    for (row, scanline) in rows.zip(scanlines.chunks_exact_mut(row_len + 1)) {
+        let cur = &mut scanline[1..];
+        if let Some(colors) = &palette {
+            let mut last = (colors[0], 0);
+            for (x, &p) in row.iter().enumerate() {
+                if p != last.0 {
+                    last = (p, colors.partition_point(|&c| c < p) as u8);
                 }
+                let bit = x * bits;
+                cur[bit / 8] |= last.1 << (8 - bits - bit % 8);
             }
-            None => {
-                for (dst, &p) in cur.as_chunks_mut::<3>().0.iter_mut().zip(row) {
-                    dst.copy_from_slice(&p.to_be_bytes()[1..]);
-                }
-            }
+        } else {
+            rgb_bytes(row, cur);
         }
-        filtered.push(filter);
-        match filter {
-            UP => filtered.extend(cur.iter().zip(&prev).map(|(c, p)| c.wrapping_sub(*p))),
-            SUB => {
-                // The first pixel has nothing on its left.
-                filtered.extend_from_slice(&cur[..bpp]);
-                filtered.extend(cur[bpp..].iter().zip(&cur).map(|(c, l)| c.wrapping_sub(*l)));
-            }
-            _ => filtered.extend_from_slice(&cur),
-        }
-        std::mem::swap(&mut prev, &mut cur);
     }
+    let idat = compress_rows(scanlines, row_len + 1, bpp, filter);
     let mut ihdr = [0; 13];
     ihdr[..4].copy_from_slice(&(rect.w as u32).to_be_bytes());
     ihdr[4..8].copy_from_slice(&(rect.h as u32).to_be_bytes());
     ihdr[8] = bits.min(8) as u8; // bit depth
     ihdr[9] = if palette.is_some() { 3 } else { 2 }; // indexed or truecolor
-    let idat = compress_to_vec_zlib(&filtered, ZLIB_LEVEL);
     let mut out = Vec::with_capacity(idat.len() + 64 + 3 * 256);
     out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
     png_chunk(&mut out, *b"IHDR", &ihdr);
     if let Some(colors) = &palette {
-        let plte: Vec<u8> = colors
-            .iter()
-            .flat_map(|c| {
-                let [_, r, g, b] = c.to_be_bytes();
-                [r, g, b]
-            })
-            .collect();
-        png_chunk(&mut out, *b"PLTE", &plte);
+        let mut bytes = [0; 3 * 256];
+        let plte = &mut bytes[..colors.len() * 3];
+        rgb_bytes(colors, plte);
+        png_chunk(&mut out, *b"PLTE", plte);
     }
     png_chunk(&mut out, *b"IDAT", &idat);
     png_chunk(&mut out, *b"IEND", &[]);
     out
+}
+
+fn rgb_bytes(pixels: &[u32], bytes: &mut [u8]) {
+    for (dst, &p) in bytes.as_chunks_mut::<3>().0.iter_mut().zip(pixels) {
+        dst.copy_from_slice(&p.to_be_bytes()[1..]);
+    }
+}
+
+/// Work backwards so each predictor still contains its original byte.
+fn subtract_behind(bytes: &mut [u8], offset: usize) {
+    for i in (offset..bytes.len()).rev() {
+        bytes[i] = bytes[i].wrapping_sub(bytes[i - offset]);
+    }
+}
+
+fn compress_rows(mut rows: Vec<u8>, stride: usize, bpp: usize, filter: u8) -> Vec<u8> {
+    // All filter bytes start at zero, so UP can span row boundaries.
+    if filter == UP {
+        subtract_behind(&mut rows, stride);
+    }
+    if filter != NONE {
+        for row in rows.chunks_exact_mut(stride) {
+            row[0] = filter;
+            if filter == SUB {
+                subtract_behind(&mut row[1..], bpp);
+            }
+        }
+    }
+    compress_to_vec_zlib(&rows, ZLIB_LEVEL)
 }
 
 #[cfg(test)]
