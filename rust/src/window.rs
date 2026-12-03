@@ -36,18 +36,38 @@ const SYNC_END: &[u8] = b"\x1b[?2026l";
 const TEARDOWN: &[u8] = b"\x1b[?2048l\x1b[?1004l\x1b[?1016l\x1b[?1006l\x1b[?1003l\
 \x1b]111\x1b\\\x1b[0m\x1b[2J\x1b[?7h\x1b[?25h\x1b[?1049l";
 
-/// Options for opening a [`Window`], created by [`Window::builder`].
-#[derive(Debug, Clone, Copy)]
-#[must_use]
-pub struct Builder {
-    scale: u32,
-    max_fps: u32,
-    continuous: bool,
-    show_fps: bool,
-    background: u32,
+/// Options for [`Window::open`].
+///
+/// Set the fields that differ from the defaults:
+///
+/// ```no_run
+/// use kitbuf::{Window, WindowOptions};
+///
+/// let window = Window::open(WindowOptions {
+///     scale: 3,
+///     show_fps: true,
+///     ..Default::default()
+/// })?;
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowOptions {
+    /// Size of a canvas pixel in terminal pixels, 2 by default. Higher is
+    /// faster and blockier. 0 counts as 1.
+    pub scale: u32,
+    /// Upper limit on frames per second, 60 by default, or 0 for no limit.
+    pub max_fps: u32,
+    /// Whether every frame is drawn (the default), or only those asked for.
+    /// See [`Window::set_continuous`].
+    pub continuous: bool,
+    /// Shows a frame rate counter in the lower right corner. Off by default.
+    pub show_fps: bool,
+    /// Color, as `0x00RRGGBB`, of the terminal background around the
+    /// canvas. Black by default.
+    pub background: u32,
 }
 
-impl Default for Builder {
+impl Default for WindowOptions {
     fn default() -> Self {
         Self {
             scale: 2,
@@ -56,106 +76,6 @@ impl Default for Builder {
             show_fps: false,
             background: 0,
         }
-    }
-}
-
-impl Builder {
-    /// Size of a canvas pixel in terminal pixels, 2 by default. Higher is faster and blockier.
-    pub fn scale(mut self, scale: u32) -> Self {
-        self.scale = scale.max(1);
-        self
-    }
-
-    /// Upper limit on frames per second (60 by default), or 0 for no limit.
-    pub const fn max_fps(mut self, fps: u32) -> Self {
-        self.max_fps = fps;
-        self
-    }
-
-    /// Whether every frame is drawn (the default), or only those asked for.
-    /// See [`Window::set_continuous`].
-    pub const fn continuous(mut self, continuous: bool) -> Self {
-        self.continuous = continuous;
-        self
-    }
-
-    /// Shows a frame rate counter in the lower right corner.
-    pub const fn show_fps(mut self, show: bool) -> Self {
-        self.show_fps = show;
-        self
-    }
-
-    /// Color, as `0x00RRGGBB`, of the terminal background around the canvas. Black by default.
-    pub const fn background(mut self, color: u32) -> Self {
-        self.background = color;
-        self
-    }
-
-    /// Opens the window: switches to the alternate screen and starts reading input.
-    ///
-    /// # Errors
-    ///
-    /// Fails if there is no terminal, or if it does not support the kitty
-    /// graphics protocol with animation and the kitty keyboard protocol
-    /// (Ghostty 1.4+ and kitty 0.49+ do).
-    pub fn open(self) -> io::Result<Window> {
-        // Made before the terminal is set up, which only a window restores.
-        let wake = Arc::new(Wake::new()?);
-        let (output, size) = if let Some(path) = std::env::var_os("KITBUF_SNAPSHOT") {
-            let env = |name| std::env::var(name).ok();
-            let (w, h) = env("KITBUF_SNAPSHOT_SIZE")
-                .and_then(|s| {
-                    let (w, h) = s.split_once('x')?;
-                    Some((w.parse().ok()?, h.parse().ok()?))
-                })
-                .filter(|&(w, h)| w > 0 && h > 0)
-                .unwrap_or((1600u16, 900u16));
-            let frames_left = env("KITBUF_SNAPSHOT_FRAMES")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(60);
-            let output = Output::Snapshot {
-                path: path.into(),
-                frames_left,
-            };
-            let size = TermSize {
-                cols: (w / 10).max(1),
-                rows: (h / 20).max(1),
-                width_px: w,
-                height_px: h,
-            };
-            (output, size)
-        } else {
-            let (term, size) = Term::open(self.background)?;
-            (Output::Terminal(Box::new(term)), size)
-        };
-        let (width, height) = size.canvas_size(self.scale);
-        let now = Instant::now();
-        Ok(Window {
-            output,
-            wake,
-            open: true,
-            scale: self.scale,
-            size,
-            width,
-            height,
-            pixels: vec![0; width * height],
-            dialog: None,
-            events: VecDeque::new(),
-            keys: Vec::new(),
-            mouse: None,
-            continuous: self.continuous,
-            redraw: true,
-            frame_interval: Duration::from_secs(1)
-                .checked_div(self.max_fps)
-                .unwrap_or_default(),
-            next_frame: now,
-            fps: Fps {
-                show: self.show_fps,
-                frames: 0,
-                since: now,
-                value: 0.0,
-            },
-        })
     }
 }
 
@@ -280,20 +200,73 @@ struct Fps {
 }
 
 impl Window {
-    /// Opens a window with default options. See [`Window::builder`] for more control.
+    /// Opens a window: switches to the alternate screen and starts reading
+    /// input. Pass `Default::default()` for the default [`WindowOptions`].
     ///
     /// # Errors
     ///
     /// Fails if there is no terminal, or if it does not support the kitty
     /// graphics protocol with animation and the kitty keyboard protocol
     /// (Ghostty 1.4+ and kitty 0.49+ do).
-    pub fn open() -> io::Result<Self> {
-        Builder::default().open()
-    }
-
-    /// Options for opening a window.
-    pub fn builder() -> Builder {
-        Builder::default()
+    pub fn open(options: WindowOptions) -> io::Result<Self> {
+        let scale = options.scale.max(1);
+        // Made before the terminal is set up, which only a window restores.
+        let wake = Arc::new(Wake::new()?);
+        let (output, size) = if let Some(path) = std::env::var_os("KITBUF_SNAPSHOT") {
+            let env = |name| std::env::var(name).ok();
+            let (w, h) = env("KITBUF_SNAPSHOT_SIZE")
+                .and_then(|s| {
+                    let (w, h) = s.split_once('x')?;
+                    Some((w.parse().ok()?, h.parse().ok()?))
+                })
+                .filter(|&(w, h)| w > 0 && h > 0)
+                .unwrap_or((1600u16, 900u16));
+            let frames_left = env("KITBUF_SNAPSHOT_FRAMES")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(60);
+            let output = Output::Snapshot {
+                path: path.into(),
+                frames_left,
+            };
+            let size = TermSize {
+                cols: (w / 10).max(1),
+                rows: (h / 20).max(1),
+                width_px: w,
+                height_px: h,
+            };
+            (output, size)
+        } else {
+            let (term, size) = Term::open(options.background)?;
+            (Output::Terminal(Box::new(term)), size)
+        };
+        let (width, height) = size.canvas_size(scale);
+        let now = Instant::now();
+        Ok(Self {
+            output,
+            wake,
+            open: true,
+            scale,
+            size,
+            width,
+            height,
+            pixels: vec![0; width * height],
+            dialog: None,
+            events: VecDeque::new(),
+            keys: Vec::new(),
+            mouse: None,
+            continuous: options.continuous,
+            redraw: true,
+            frame_interval: Duration::from_secs(1)
+                .checked_div(options.max_fps)
+                .unwrap_or_default(),
+            next_frame: now,
+            fps: Fps {
+                show: options.show_fps,
+                frames: 0,
+                since: now,
+                value: 0.0,
+            },
+        })
     }
 
     /// Waits for the next event, or returns `None` once ctrl+c has closed the

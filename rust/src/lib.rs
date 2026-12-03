@@ -9,7 +9,7 @@ mod window;
 
 pub use input::{Button, Event, Key, KeyEvent, KeyState, Mods, MouseEvent, MouseKind};
 pub use overlay::Text;
-pub use window::{Builder, Waker, Window};
+pub use window::{Waker, Window, WindowOptions};
 
 /// Packs a color into the `0x00RRGGBB` pixel format.
 #[must_use]

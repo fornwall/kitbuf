@@ -6,10 +6,14 @@
 use std::f32::consts::TAU;
 use std::time::Instant;
 
-use kitbuf::{Event, Key, KeyState, Text, Window, rgb};
+use kitbuf::{Event, Key, KeyState, Text, Window, WindowOptions, rgb};
 
 fn main() -> std::io::Result<()> {
-    let mut window = Window::builder().scale(3).show_fps(true).open()?;
+    let mut window = Window::open(WindowOptions {
+        scale: 3,
+        show_fps: true,
+        ..Default::default()
+    })?;
     // A cosine palette: deep blue through teal to warm orange and back.
     let palette: [u32; 256] = std::array::from_fn(|i| {
         let t = i as f32 / 256.0;

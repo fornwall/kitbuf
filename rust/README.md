@@ -18,10 +18,14 @@ A [Python package](https://pypi.org/project/kitbuf/) provides the same functiona
 to Python.
 
 ```rust,no_run
-use kitbuf::{Event, Key, Window, rgb};
+use kitbuf::{Event, Key, Window, WindowOptions, rgb};
 
 fn main() -> std::io::Result<()> {
-    let mut window = Window::builder().scale(3).show_fps(true).open()?;
+    let mut window = Window::open(WindowOptions {
+        scale: 3,
+        show_fps: true,
+        ..Default::default()
+    })?;
     let mut t = 0u32;
     while let Some(event) = window.next_event() {
         match event {
@@ -46,7 +50,7 @@ fn main() -> std::io::Result<()> {
 
 ## API
 
-- `Window::open()`, `Window::builder()`: Enter the alternate screen, until the window is dropped. Builder options: `scale` (default 2), `max_fps` (default 60), `continuous` (default true), `show_fps`, `background`.
+- `Window::open(options)`: Enter the alternate screen, until the window is dropped. `WindowOptions` fields: `scale` (default 2), `max_fps` (default 60), `continuous` (default true), `show_fps`, `background`.
 - `next_event()`: Waits for `Event::Redraw` (time to draw a frame), `Key` (press, repeat, release), `Mouse` (canvas pixel position), `Resize`, `Focus`, `Dialog` or `Wake`. `None` after ctrl+c.
 - `set_continuous(false)`, `request_redraw()`: Redraw only when asked, and use no CPU while waiting for input.
 - `size()`, `pixels()`: Canvas size and `0x00RRGGBB` pixels, kept between frames.

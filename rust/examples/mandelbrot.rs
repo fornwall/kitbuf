@@ -18,7 +18,9 @@ use std::sync::{LazyLock, Mutex};
 use std::thread;
 use std::time::Instant;
 
-use kitbuf::{Button, Event, Key, KeyEvent, KeyState, MouseEvent, MouseKind, Text, Window, rgb};
+use kitbuf::{
+    Button, Event, Key, KeyEvent, KeyState, MouseEvent, MouseKind, Text, Window, WindowOptions, rgb,
+};
 
 /// Smallest view height, where `f64` runs out of precision.
 const MIN_SPAN: f64 = 3e-13;
@@ -358,7 +360,10 @@ impl Explorer {
 }
 
 fn main() -> std::io::Result<()> {
-    let mut window = Window::builder().show_fps(true).open()?;
+    let mut window = Window::open(WindowOptions {
+        show_fps: true,
+        ..Default::default()
+    })?;
     let mut explorer = Explorer::new(window.size(), Some(0.0));
     // When the last frame was drawn, unless the explorer was resting.
     let mut last = None;

@@ -5,7 +5,7 @@ mod pixels;
 use std::io;
 
 use events::{Event, Mods};
-use kitbuf_core::{Text, Window as NativeWindow};
+use kitbuf_core::{Text, Window as NativeWindow, WindowOptions};
 use pyo3::{
     exceptions::{PyOSError, PyOverflowError, PyValueError},
     prelude::*,
@@ -92,14 +92,15 @@ impl Window {
             positive(fps, "max_fps must be at least 1, or None for no limit")
         })?;
         let background = color(background, "background must be in range(0, 0x1000000)")?;
-        let builder = NativeWindow::builder()
-            .scale(scale)
-            .max_fps(max_fps)
+        let options = WindowOptions {
+            scale,
+            max_fps,
             // Frames come only when asked for, by request_redraw or the window.
-            .continuous(false)
-            .show_fps(show_fps)
-            .background(background);
-        let window = py.detach(|| builder.open()).map_err(|error| {
+            continuous: false,
+            show_fps,
+            background,
+        };
+        let window = py.detach(|| NativeWindow::open(options)).map_err(|error| {
             if error.kind() == std::io::ErrorKind::Unsupported {
                 UnsupportedTerminalError::new_err(error.to_string())
             } else {

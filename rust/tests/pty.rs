@@ -18,7 +18,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kitbuf::{Event, Key, Waker, Window};
+use kitbuf::{Event, Key, Waker, Window, WindowOptions};
 
 /// Set for the child process, which opens the window.
 const CHILD_ENV: &str = "KITBUF_TEST_CHILD";
@@ -59,10 +59,11 @@ fn continuous_window_keeps_drawing() {
 #[test]
 fn startup_and_batched_input_are_dispatched_in_order() {
     if std::env::var_os(CHILD_ENV).is_some() {
-        let mut window = Window::builder()
-            .continuous(false)
-            .open()
-            .expect("open window");
+        let mut window = Window::open(WindowOptions {
+            continuous: false,
+            ..Default::default()
+        })
+        .expect("open window");
         let key = Key::Char('a');
         for down in [true, false] {
             assert!(
@@ -165,7 +166,11 @@ fn quit_with_a_full_output_queue() {
             flags
         };
         let saved = flags();
-        let mut window = Window::builder().max_fps(0).open().expect("open window");
+        let mut window = Window::open(WindowOptions {
+            max_fps: 0,
+            ..Default::default()
+        })
+        .expect("open window");
         window.present().expect("initial frame");
         fill_noise(&mut window);
         window.present().expect("noisy frame");
@@ -217,10 +222,11 @@ fn fill_noise(window: &mut Window) {
 #[test]
 fn large_upload_waits_for_the_remote_terminal() {
     if std::env::var_os(CHILD_ENV).is_some() {
-        let mut window = Window::builder()
-            .continuous(false)
-            .open()
-            .expect("open window");
+        let mut window = Window::open(WindowOptions {
+            continuous: false,
+            ..Default::default()
+        })
+        .expect("open window");
         while let Some(event) = window.next_event() {
             match event {
                 Event::Redraw => window.present().expect("present frame"),
@@ -322,11 +328,12 @@ fn handle_signals() {
     // window's threads block them.
     mask_sigusr1(libc::SIG_UNBLOCK).expect("SIGUSR1 is unblocked");
 
-    let mut window = Window::builder()
-        .continuous(false)
-        .max_fps(1)
-        .open()
-        .expect("open window");
+    let mut window = Window::open(WindowOptions {
+        continuous: false,
+        max_fps: 1,
+        ..Default::default()
+    })
+    .expect("open window");
     assert_eq!(window.next_event(), Some(Event::Redraw), "the first frame");
     window.present().expect("the first frame is presented");
     let kind = window.try_next_event().err().map(|e| e.kind());
@@ -379,10 +386,11 @@ fn wakes_come_from_other_threads() {
 /// The child process: wakes from other threads end waits for input with
 /// `Event::Wake`, which coalesce and are never lost.
 fn wake_from_threads() {
-    let mut window = Window::builder()
-        .continuous(false)
-        .open()
-        .expect("open window");
+    let mut window = Window::open(WindowOptions {
+        continuous: false,
+        ..Default::default()
+    })
+    .expect("open window");
     assert_eq!(window.next_event(), Some(Event::Redraw), "the first frame");
     window.present().expect("the first frame is presented");
 
@@ -484,10 +492,11 @@ fn wakes_get_through_to_a_stalled_terminal() {
 /// The child process: wakes are not held back by a terminal that has no room
 /// for more frames, and skip a frame that waits for room.
 fn wake_stalled() {
-    let mut window = Window::builder()
-        .continuous(false)
-        .open()
-        .expect("open window");
+    let mut window = Window::open(WindowOptions {
+        continuous: false,
+        ..Default::default()
+    })
+    .expect("open window");
     for _ in 0..2 {
         assert_eq!(
             window.next_event(),
@@ -531,10 +540,11 @@ fn wake_after(waker: Waker, delay: Duration) -> thread::JoinHandle<()> {
 /// The child process: shows frames until closed, asking for one on each key
 /// press when not drawing continuously.
 fn show_window(continuous: bool) {
-    let mut window = Window::builder()
-        .continuous(continuous)
-        .open()
-        .expect("the window opens");
+    let mut window = Window::open(WindowOptions {
+        continuous,
+        ..Default::default()
+    })
+    .expect("the window opens");
     let mut idle_since = None;
     while let Some(event) = window.next_event() {
         match event {

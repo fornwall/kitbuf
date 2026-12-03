@@ -10,7 +10,7 @@ use std::f32::consts::TAU;
 use std::hash::{BuildHasher, RandomState};
 use std::time::Instant;
 
-use kitbuf::{Button, Event, Key, KeyState, MouseKind, Text, Window, rgb};
+use kitbuf::{Button, Event, Key, KeyState, MouseKind, Text, Window, WindowOptions, rgb};
 
 type Vec2 = (f32, f32);
 /// Linear light, where 1.0 is bright and more glows towards white.
@@ -429,7 +429,10 @@ impl Show {
 }
 
 fn main() -> std::io::Result<()> {
-    let mut window = Window::builder().show_fps(true).open()?;
+    let mut window = Window::open(WindowOptions {
+        show_fps: true,
+        ..Default::default()
+    })?;
     let (width, height) = window.size();
     let mut show = Show::new(width, height);
     let (mut held, mut stream) = (false, 0.0);

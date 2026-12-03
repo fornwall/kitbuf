@@ -54,7 +54,7 @@ impl Style {
 /// Plain strings convert into unstyled text, while the builder methods add style:
 ///
 /// ```no_run
-/// # let mut window = kitbuf::Window::open().unwrap();
+/// # let mut window = kitbuf::Window::open(Default::default()).unwrap();
 /// window.text(2, 1, "plain");
 /// window.text(2, 2, kitbuf::Text::new("warning").fg(0xffcc00).bold());
 /// ```
