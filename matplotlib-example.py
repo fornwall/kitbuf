@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["kitbuf==0.5.0", "matplotlib>=3.10.7,<4", "numpy>=2.3.3,<3"]
+# dependencies = ["kitbuf==0.6.0", "matplotlib>=3.10.7,<4", "numpy>=2.3.3,<3"]
 # ///
 
 from math import tau
