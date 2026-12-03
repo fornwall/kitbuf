@@ -175,11 +175,12 @@ def main():
                         fg=0xAABBD0,
                     )
                     window.present(demo.draw(*window.size), order="rgba")
+                    if not demo.paused:
+                        window.request_redraw()  # Animate.
                     continue
                 case _:
                     continue
-            window.continuous = not demo.paused
-            window.request_redraw()
+            window.request_redraw()  # Show the input.
 
 
 if __name__ == "__main__":

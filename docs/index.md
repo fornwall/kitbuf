@@ -19,7 +19,7 @@ from kitbuf import Event, Window, rgb
 color = rgb(30, 65, 110)
 alternate = rgb(35, 105, 75)
 
-with Window(continuous=False) as window:
+with Window() as window:
     for event in window:
         match event:
             case Event.Key(key="q", state="press"):
@@ -39,9 +39,9 @@ redraw time so the buffer always fits. Each pixel is a native-endian
 `0x00RRGGBB` word, with rows ordered from the top left. Text coordinates are
 terminal cells. Submit the text again for each frame that should display it.
 
-For animation, open the window with the default `continuous=True` and update
-your drawing on each redraw. The complete Matplotlib demo connects mouse
-events to sliders and buttons. [Matplotlib example](https://github.com/fornwall/kitbuf/blob/main/matplotlib-example.py)
+For animation, update your drawing and call `window.request_redraw()` on each
+redraw. The complete Matplotlib demo connects mouse events to sliders and
+buttons. [Matplotlib example](https://github.com/fornwall/kitbuf/blob/main/matplotlib-example.py)
 
 For buffer shapes, window options, event fields and dialogs, see the
 [Python API reference](api.md).

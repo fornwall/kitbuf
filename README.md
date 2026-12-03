@@ -212,11 +212,12 @@ def main():
                         fg=0xAABBD0,
                     )
                     window.present(demo.draw(*window.size), order="rgba")
+                    if not demo.paused:
+                        window.request_redraw()  # Animate.
                     continue
                 case _:
                     continue
-            window.continuous = not demo.paused
-            window.request_redraw()
+            window.request_redraw()  # Show the input.
 
 
 if __name__ == "__main__":
@@ -227,8 +228,8 @@ if __name__ == "__main__":
 
 - Use `with Window(...) as window` to enter the alternate screen and restore the
   terminal on exit. Options include `scale` (default 2), `max_fps` (60, or
-  `None` for no limit), `continuous` (`True`), `show_fps` (`False`), and
-  `background` (black). Out of range values raise `ValueError`.
+  `None` for no limit), `show_fps` (`False`), and `background` (black). Out
+  of range values raise `ValueError`.
 - Iterate over `window` or call `window.next_event()`. Match `Event.Redraw`,
   `Event.Key` (press, repeat, release), `Event.Mouse` (canvas pixel coordinates),
   `Event.Resize`, `Event.Focus`, `Event.Dialog`, or `Event.Wake` (woken by
@@ -261,8 +262,9 @@ if __name__ == "__main__":
 - For the bytes red, green, blue, alpha, as in Matplotlib's `buffer_rgba()`
   and NumPy arrays of Pillow or imageio images, call
   `window.present(pixels, order="rgba")`. Alpha is ignored.
-- Set `window.continuous = False` to draw on demand. Call
-  `window.request_redraw()` when the next frame is ready to draw.
+- `Event.Redraw` comes when the window opens, after a resize, and after
+  `window.request_redraw()`. Call it on each redraw to animate, or after
+  input that changes the picture.
 - To hand work from other threads to the event loop, get
   `waker = window.waker()` before the loop. A thread puts its result on a
   `queue.Queue` and calls `waker.wake()`, and the loop drains the queue on

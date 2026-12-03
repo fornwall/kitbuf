@@ -271,11 +271,10 @@ class Window:
 
     `scale` is the canvas pixel size in terminal pixels, at least 1. Larger
     values reduce the number of pixels to draw. `max_fps` limits the frame rate
-    (at least 1, or None for no limit). Set `continuous=False` for on-demand
-    drawing or `show_fps=True` to display the frame rate. Properties of the same
-    names change these three while the window is open. `background` is the
-    0x00RRGGBB color around the canvas, from 0x000000 to 0xFFFFFF. Values out of
-    range raise `ValueError`.
+    (at least 1, or None for no limit). Set `show_fps=True` to display the
+    frame rate. Properties of the same names change these two while the window
+    is open. `background` is the 0x00RRGGBB color around the canvas, from
+    0x000000 to 0xFFFFFF. Values out of range raise `ValueError`.
 
     Once the window is closed, `next_event` returns None and the other methods
     and properties raise `ValueError`.
@@ -286,7 +285,6 @@ class Window:
         *,
         scale: int = 2,
         max_fps: int | None = 60,
-        continuous: bool = True,
         show_fps: bool = False,
         background: int = 0,
     ) -> Self: ...
@@ -363,15 +361,11 @@ class Window:
     def dialog(self, message: str) -> None:
         """Show an OK / Cancel dialog. It consumes key and mouse input until answered with `Event.Dialog`."""
     def request_redraw(self) -> None:
-        """Request a redraw when drawing on demand. A resize also requests a redraw."""
-    @property
-    def continuous(self) -> bool:
-        """Whether redraw events arrive continuously for animation.
+        """Request an `Event.Redraw`, to show a change or the next frame of an animation.
 
-        Set it to False to redraw only after `request_redraw` or a resize.
+        Call it on each redraw to animate. The window requests one itself when
+        it opens and after a resize.
         """
-    @continuous.setter
-    def continuous(self, continuous: bool) -> None: ...
     @property
     def scale(self) -> int:
         """The canvas pixel size in terminal pixels.

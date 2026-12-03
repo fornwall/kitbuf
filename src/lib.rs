@@ -30,19 +30,16 @@ pyo3::create_exception!(
 ///
 /// `scale` is the canvas pixel size in terminal pixels, at least 1. Larger
 /// values reduce the number of pixels to draw. `max_fps` limits the frame rate
-/// (at least 1, or None for no limit). Set `continuous=False` for on-demand
-/// drawing or `show_fps=True` to display the frame rate. Properties of the same
-/// names change these three while the window is open. `background` is the
-/// 0x00RRGGBB color around the canvas, from 0x000000 to 0xFFFFFF. Values out of
-/// range raise `ValueError`.
+/// (at least 1, or None for no limit). Set `show_fps=True` to display the
+/// frame rate. Properties of the same names change these two while the window
+/// is open. `background` is the 0x00RRGGBB color around the canvas, from
+/// 0x000000 to 0xFFFFFF. Values out of range raise `ValueError`.
 ///
 /// Once the window is closed, `next_event` returns None and the other methods
 /// and properties raise `ValueError`.
 #[pyclass(module = "kitbuf")]
 struct Window {
     inner: Option<NativeWindow>,
-    /// The core window has a setter for this but no getter.
-    continuous: bool,
 }
 
 const SCALE_ERROR: &str = "scale must be at least 1";
@@ -81,12 +78,11 @@ impl Window {
 #[pymethods]
 impl Window {
     #[new]
-    #[pyo3(signature = (*, scale=2, max_fps=60, continuous=true, show_fps=false, background=0))]
+    #[pyo3(signature = (*, scale=2, max_fps=60, show_fps=false, background=0))]
     fn new(
         py: Python<'_>,
         scale: i64,
         max_fps: Option<i64>,
-        continuous: bool,
         show_fps: bool,
         background: i64,
     ) -> PyResult<Self> {
@@ -99,7 +95,8 @@ impl Window {
         let builder = NativeWindow::builder()
             .scale(scale)
             .max_fps(max_fps)
-            .continuous(continuous)
+            // Frames come only when asked for, by request_redraw or the window.
+            .continuous(false)
             .show_fps(show_fps)
             .background(background);
         let window = py.detach(|| builder.open()).map_err(|error| {
@@ -111,7 +108,6 @@ impl Window {
         })?;
         Ok(Self {
             inner: Some(window),
-            continuous,
         })
     }
 
@@ -202,23 +198,10 @@ impl Window {
         Ok(())
     }
 
-    /// Whether redraw events arrive continuously for animation.
+    /// Request an `Event.Redraw`, to show a change or the next frame of an animation.
     ///
-    /// Set it to False to redraw only after `request_redraw` or a resize.
-    #[getter]
-    fn continuous(&self) -> PyResult<bool> {
-        self.inner()?;
-        Ok(self.continuous)
-    }
-
-    #[setter]
-    fn set_continuous(&mut self, continuous: bool) -> PyResult<()> {
-        self.inner_mut()?.set_continuous(continuous);
-        self.continuous = continuous;
-        Ok(())
-    }
-
-    /// Request a redraw when drawing on demand. A resize also requests a redraw.
+    /// Call it on each redraw to animate. The window requests one itself when
+    /// it opens and after a resize.
     fn request_redraw(&mut self) -> PyResult<()> {
         self.inner_mut()?.request_redraw();
         Ok(())

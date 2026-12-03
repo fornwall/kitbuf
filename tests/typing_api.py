@@ -20,7 +20,7 @@ from kitbuf import (
 
 
 def draw() -> None:
-    with Window(scale=2, max_fps=None, continuous=False) as window:
+    with Window(scale=2, max_fps=None) as window:
         width, height = window.size
         pixels = array("I", [rgb(12, 34, 56)]) * (width * height)
         for event in window:
@@ -74,7 +74,6 @@ def properties(window: Window) -> None:
     assert_type(window.cells, tuple[int, int])
     assert_type(window.mouse_pos, tuple[float, float] | None)
     window.scale += 1
-    window.continuous = not window.continuous
     window.show_fps = not window.show_fps
 
 

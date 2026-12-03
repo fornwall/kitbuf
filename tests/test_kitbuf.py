@@ -170,7 +170,7 @@ class PackageTests(unittest.TestCase):
             signal.signal(signal.SIGALRM, count)
             signal.setitimer(signal.ITIMER_REAL, 0.01, 0.01)
             try:
-                with kitbuf.Window(max_fps=5, continuous=False) as window:
+                with kitbuf.Window(max_fps=5) as window:
                     window.next_event()
                     width, height = window.size
                     pixels = bytes(4 * width * height)
@@ -197,7 +197,7 @@ class PackageTests(unittest.TestCase):
             import signal
 
             signal.signal(signal.SIGHUP, signal.SIG_IGN)
-            with kitbuf.Window(continuous=False) as window:
+            with kitbuf.Window() as window:
                 assert isinstance(window.next_event(), kitbuf.Event.Redraw)
                 os.close(master)
                 try:
@@ -211,13 +211,16 @@ class PackageTests(unittest.TestCase):
     def test_waker(self):
         # Another thread or a signal handler ends an idle window's wait for
         # input. Threads may wake it at once, and the wakes may arrive as one.
+        # A wake requests no frame, but request_redraw does.
         probe = PTY_TERMINAL + dedent(r"""
             import signal, threading
 
-            with kitbuf.Window(continuous=False) as window:
+            with kitbuf.Window() as window:
                 assert isinstance(window.next_event(), kitbuf.Event.Redraw)
                 waker = window.waker()
                 threading.Timer(0.05, waker.wake).start()
+                print(window.next_event())
+                window.request_redraw()
                 print(window.next_event())
 
                 signal.signal(signal.SIGALRM, lambda signum, frame: waker.wake())
@@ -239,7 +242,8 @@ class PackageTests(unittest.TestCase):
             waker.wake()
             print("woken after close")
         """)
-        self.assertEqual(run_child(self, probe), "Event.Wake()\n" * 3 + "woken after close\n")
+        expected = "Event.Wake()\nEvent.Redraw()\n" + "Event.Wake()\n" * 2 + "woken after close\n"
+        self.assertEqual(run_child(self, probe), expected)
 
 
 class EventTests(unittest.TestCase):
@@ -442,7 +446,7 @@ class WindowTests(unittest.TestCase):
         window.text(0, 0, "x", fg=0xFFFFFF, bg=0)
 
     def test_resize_and_event_iteration(self):
-        with kitbuf.Window(scale=1, max_fps=None, continuous=False) as window:
+        with kitbuf.Window(scale=1, max_fps=None) as window:
             self.assertIsInstance(next(window), kitbuf.Event.Redraw)
             window.scale = 2
             event = next(window)
@@ -454,13 +458,12 @@ class WindowTests(unittest.TestCase):
             self.assertEqual(list(window), [])
 
     def test_properties(self):
-        with kitbuf.Window(scale=1, max_fps=None, continuous=False) as window:
+        with kitbuf.Window(scale=1, max_fps=None) as window:
             self.assertEqual((window.size, window.cells, window.scale), ((4, 2), (1, 1), 1))
-            self.assertEqual((window.continuous, window.show_fps), (False, False))
+            self.assertFalse(window.show_fps)
             self.assertIsNone(window.mouse_pos)
-            window.continuous = True
             window.show_fps = True
-            self.assertEqual((window.continuous, window.show_fps), (True, True))
+            self.assertTrue(window.show_fps)
             for name in ("size", "cells", "mouse_pos"):
                 with self.subTest(name=name), self.assertRaises(AttributeError):
                     setattr(window, name, None)
@@ -486,7 +489,7 @@ class WindowTests(unittest.TestCase):
             raise RuntimeError("test")
         self.assertIsNone(window.next_event())
         window.close()
-        for name in ("size", "cells", "scale", "show_fps", "continuous", "mouse_pos"):
+        for name in ("size", "cells", "scale", "show_fps", "mouse_pos"):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "window is closed"):
                 getattr(window, name)
         with self.assertRaisesRegex(ValueError, "window is closed"):
