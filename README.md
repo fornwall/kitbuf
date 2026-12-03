@@ -16,8 +16,9 @@ crate is empty.
 
 The [Python bindings](https://github.com/fornwall/kitbuf/tree/main/python)
 accept pixel buffers from the standard library, `NumPy`, Cairo, and Skia.
-With a Python 3.11+ virtual environment active and Rust installed, run
-`python -m pip install ./python` from the repository root.
+Install with `python -m pip install kitbuf`. Wheels support standard `CPython`
+3.11+ and free-threaded `CPython` 3.14+ on Linux (x86-64 and ARM64) and macOS
+(Apple Silicon).
 
 ```rust,no_run
 use kitbuf::{Event, Key, Window, rgb};

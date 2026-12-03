@@ -53,7 +53,7 @@ jobs:
         run: cargo doc --locked --no-deps
 
   wheels:
-    name: Python wheel (${{ matrix.target }})
+    name: Python wheels (${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
@@ -76,8 +76,10 @@ jobs:
         with:
           python-version: |
             3.11
+            3.14t
+            3.15t
             3.15
-      - name: Build wheel
+      - name: Build the CPython 3.11+ wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           maturin-version: v1.16.0
@@ -86,13 +88,25 @@ jobs:
           manylinux: ${{ matrix.manylinux }}
           working-directory: python
           args: --release --locked --interpreter python3.11 --out dist ${{ matrix.sdist }}
-      - name: Test installed wheel on CPython 3.11 and 3.15
+      - name: Build the CPython 3.14t and 3.15+ wheels
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: v1.16.0
+          rust-toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          working-directory: python
+          args: --release --locked --interpreter python3.14t python3.15t --out dist
+      - name: Test installed wheels on standard and free-threaded CPython
         shell: bash
         run: |
-          for version in 3.11 3.15; do
+          for version in 3.11 3.14t 3.15t 3.15; do
             venv="$RUNNER_TEMP/kitbuf-$version"
             "python$version" -m venv "$venv"
-            "$venv/bin/python" -m pip install --no-index --no-deps python/dist/*.whl
+            "$venv/bin/python" -m pip install --no-index --no-deps --only-binary=:all: --find-links python/dist kitbuf
+            if [[ "$version" == *t ]]; then
+              "$venv/bin/python" -I -c 'import kitbuf, sys; assert not sys._is_gil_enabled()'
+            fi
             "$venv/bin/python" -I -m unittest discover -s python/tests -v
           done
       - name: Check the installed Python types with ty and Pyrefly
@@ -127,11 +141,14 @@ jobs:
           pattern: python-*
           merge-multiple: true
           path: dist
-      - name: Check all three wheels and the source distribution are present
+      - name: Check all nine wheels and the source distribution are present
         shell: bash
         run: |
           shopt -s nullglob
-          wheels=(dist/*.whl)
+          for abi in cp311-abi3 cp314-cp314t cp315-abi3.abi3t; do
+            wheels=(dist/kitbuf-"${GITHUB_REF_NAME#v}"-"$abi"-*.whl)
+            [[ ${#wheels[@]} == 3 ]]
+          done
           sources=(dist/*.tar.gz)
-          [[ ${#wheels[@]} == 3 && ${#sources[@]} == 1 ]]
+          [[ ${#sources[@]} == 1 && -f "dist/kitbuf-${GITHUB_REF_NAME#v}.tar.gz" ]]
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

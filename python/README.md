@@ -4,6 +4,9 @@ Draw pixels in a full-screen terminal window, including over SSH. kitbuf handles
 keyboard and mouse input, resize events, text overlays, and sending changed
 regions to the terminal. It requires Ghostty 1.4+ or kitty 0.49+.
 
+Wheels are available for standard CPython 3.11+ and free-threaded CPython
+3.14+ on Linux (x86-64 and AArch64) and macOS (Apple Silicon).
+
 ```sh
 python -m pip install kitbuf
 ```
@@ -32,9 +35,9 @@ Rows run from top to bottom. On the supported little-endian platforms a
 pixel occupies four bytes in blue, green, red, unused order.
 
 Use an `array("I")`, a `bytearray`, a `memoryview`, or a contiguous NumPy
-`uint32` array shaped `(height, width)`. The buffer belongs to the caller
-and can be reused as soon as `present` returns. Allocate it once per canvas
-size and recreate it on `Event.Resize`.
+`uint32` array shaped `(height, width)`. The buffer belongs to the caller.
+If another thread draws into it, wait until `present` returns before writing
+to it again. Allocate it once per canvas size and recreate it on `Event.Resize`.
 
 To draw with Pycairo, create a surface over the same buffer, then flush the
 surface before presenting each frame.
@@ -69,6 +72,5 @@ python -m pip install ./python
 python -I -m unittest discover -s python/tests
 ```
 
-CI builds wheels for GIL-enabled CPython 3.11+ on Linux (x86-64 and AArch64)
-and macOS (Apple Silicon). For a headless run, set `KITBUF_SNAPSHOT=frame.png` and
+For a headless run, set `KITBUF_SNAPSHOT=frame.png` and
 `KITBUF_SNAPSHOT_FRAMES=1` to write the first frame to disk.
