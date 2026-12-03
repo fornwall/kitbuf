@@ -911,6 +911,7 @@ impl Term {
 
 /// The writer thread: encodes frames and writes everything to the terminal.
 fn writer(file: &File, queue: &Mutex<Queue>, pace_uploads: bool) -> io::Result<()> {
+    sys::block_signals();
     let mut checkpoints: [(u32, &[u8]); 2] = [(1016, b"\x1b[?1016$p"), (2048, b"\x1b[?2048$p")];
     let mut renderer = Renderer::new();
     let mut out = Vec::new();

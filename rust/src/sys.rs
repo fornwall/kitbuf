@@ -21,6 +21,19 @@ pub(crate) fn cpus() -> usize {
     usize::try_from(n).unwrap_or(1).max(1)
 }
 
+/// Blocks all signals in the calling thread and the threads it starts.
+///
+/// The kernel may deliver a signal sent to the process to any thread that
+/// does not block it. Blocking them in kitbuf's own threads leaves them to
+/// the application's threads, where they can interrupt a wait for input.
+pub(crate) fn block_signals() {
+    let mut set = MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: sigfillset initializes the set.
+    unsafe { libc::sigfillset(set.as_mut_ptr()) };
+    // SAFETY: the set is initialized, and the old mask may be null.
+    unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, set.as_ptr(), std::ptr::null_mut()) };
+}
+
 /// Terminal size as reported by the kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TermSize {
