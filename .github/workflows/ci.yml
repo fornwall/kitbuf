@@ -14,7 +14,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTUP_TOOLCHAIN: 1.100.1
+  RUSTUP_TOOLCHAIN: 1.100.1 # Also tests the MSRV from Cargo.toml.
 
 jobs:
   check:
@@ -42,17 +42,3 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --no-deps
-
-  msrv:
-    runs-on: ubuntu-latest
-    env:
-      # The rust-version in Cargo.toml.
-      RUSTUP_TOOLCHAIN: "1.99"
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - name: Install Rust
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: Test
-        run: cargo test --locked

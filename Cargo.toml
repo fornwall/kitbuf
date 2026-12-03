@@ -2,7 +2,7 @@
 name = "kitbuf"
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100.1"
 description = "A full-screen pixel canvas in the terminal, drawn with the kitty graphics protocol"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/fornwall/kitbuf"

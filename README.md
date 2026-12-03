@@ -89,7 +89,7 @@ Dependencies: `libc` and `miniz_oxide`.
 
 ## Development
 
-Rust 1.99+. Warnings are errors, and clippy's pedantic, nursery and cargo lints
+Rust 1.100.1+. Warnings are errors, and clippy's pedantic, nursery and cargo lints
 are enabled.
 
 ```sh
