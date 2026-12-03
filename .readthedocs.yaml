@@ -1,0 +1,21 @@
+# Import fornwall/kitbuf through the Read the Docs GitHub integration as "kitbuf".
+# Under Automation Rules, select Tag, SemVer versions, and Activate version
+# to publish a copy of the Python guide for each new release tag.
+#
+# To preview locally from the repository root in a virtual environment:
+#   python -m pip install -r python/docs-requirements.txt
+#   python -m mkdocs serve -f python/mkdocs.yml
+version: 2
+
+build:
+  os: ubuntu-24.04
+  tools:
+    python: "3.12"
+
+python:
+  install:
+    - requirements: python/docs-requirements.txt
+
+mkdocs:
+  configuration: python/mkdocs.yml
+  fail_on_warning: true

@@ -20,6 +20,7 @@ classifiers = [
 ]
 
 [project.urls]
+Documentation = "https://kitbuf.readthedocs.io/en/stable/"
 Repository = "https://github.com/fornwall/kitbuf"
 
 [tool.maturin]
