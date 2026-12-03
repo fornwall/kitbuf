@@ -1,6 +1,6 @@
 from collections.abc import Buffer
 from types import TracebackType
-from typing import Literal, Self, final
+from typing import ClassVar, Literal, Self, final
 
 from typing_extensions import disjoint_base
 
@@ -70,7 +70,12 @@ class Mods:
 
 @disjoint_base
 class Event:
-    """Match the event returned by a window against one of its seven variants."""
+    """Match the event returned by a window against one of its seven variants.
+
+    Events compare equal when their variants and fields are equal.
+    """
+
+    __hash__: ClassVar[None]  # type: ignore[assignment]
 
     @final
     class Redraw(Event):

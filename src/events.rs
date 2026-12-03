@@ -1,9 +1,9 @@
 use kitbuf_core::{Button, Key, KeyState, MouseKind};
-use pyo3::{exceptions::PyValueError, prelude::*};
+use pyo3::{exceptions::PyValueError, intern, prelude::*, types::PyFloat};
 
 /// Modifier keys held during a keyboard or mouse event.
-#[pyclass(module = "kitbuf", frozen, get_all, from_py_object)]
-#[derive(Clone, Copy, Default)]
+#[pyclass(module = "kitbuf", frozen, eq, hash, get_all, from_py_object)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Mods {
     shift: bool,
     ctrl: bool,
@@ -23,6 +23,26 @@ impl Mods {
             super_key,
         }
     }
+
+    /// The constructor call, with only the flags that are set.
+    fn __repr__(&self) -> String {
+        let flags = [
+            ("shift", self.shift),
+            ("ctrl", self.ctrl),
+            ("alt", self.alt),
+            ("super_key", self.super_key),
+        ];
+        // Building the string directly takes less code than format! and join.
+        let mut repr = String::from("Mods(");
+        for (name, _) in flags.into_iter().filter(|&(_, held)| held) {
+            if !repr.ends_with('(') {
+                repr += ", ";
+            }
+            repr += name;
+            repr += "=True";
+        }
+        repr + ")"
+    }
 }
 
 impl From<kitbuf_core::Mods> for Mods {
@@ -37,7 +57,8 @@ impl From<kitbuf_core::Mods> for Mods {
 }
 
 /// A terminal event. Match its variant, for example `case Event.Redraw():`.
-#[pyclass(module = "kitbuf", frozen)]
+#[pyclass(module = "kitbuf", frozen, eq)]
+#[derive(PartialEq)]
 pub enum Event {
     Redraw {},
     Resize {
@@ -70,6 +91,71 @@ pub enum Event {
         dy: f32,
         mods: Mods,
     },
+}
+
+#[pymethods]
+impl Event {
+    /// The constructor call, with each field as a keyword argument.
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        // Python quotes and escapes the strings. It formats the floats too:
+        // Rust's float formatting would add about 29 KB to the binary.
+        let str_repr = |value: Option<&str>| -> PyResult<_> { value.into_pyobject(py)?.repr() };
+        let float_repr = |value: f32| -> PyResult<_> {
+            // The f64 holding an f32 can take 17 digits. Show the fewest that
+            // read back as the same f32, as Python's repr does for its floats.
+            let float = py.get_type::<PyFloat>();
+            for digits in 1..=9 {
+                let short = float.call1((intern!(py, "%.*g").rem((digits, value))?,))?;
+                if short.extract::<f32>()? == value {
+                    return short.repr();
+                }
+            }
+            float.call1((value,))?.repr() // NaN
+        };
+        let bool_repr = |value: bool| if value { "True" } else { "False" };
+        Ok(match self {
+            Self::Redraw {} => "Event.Redraw()".into(),
+            Self::Wake {} => "Event.Wake()".into(),
+            Self::Resize { width, height } => {
+                format!("Event.Resize(width={width}, height={height})")
+            }
+            Self::Focus { focused } => format!("Event.Focus(focused={})", bool_repr(*focused)),
+            Self::Dialog { ok } => format!("Event.Dialog(ok={})", bool_repr(*ok)),
+            Self::Key {
+                key,
+                state,
+                text,
+                mods,
+            } => format!(
+                "Event.Key(key={}, state={}, text={}, mods={})",
+                str_repr(Some(key))?,
+                str_repr(Some(state))?,
+                str_repr(text.as_deref())?,
+                mods.__repr__(),
+            ),
+            Self::Mouse {
+                kind,
+                x,
+                y,
+                col,
+                row,
+                button,
+                dx,
+                dy,
+                mods,
+            } => format!(
+                "Event.Mouse(kind={}, x={}, y={}, col={col}, row={row}, button={}, dx={}, dy={}, \
+                 mods={})",
+                str_repr(Some(kind))?,
+                float_repr(*x)?,
+                float_repr(*y)?,
+                str_repr(button.as_deref())?,
+                float_repr(*dx)?,
+                float_repr(*dy)?,
+                mods.__repr__(),
+            ),
+        })
+    }
 }
 
 impl From<kitbuf_core::Event> for Event {

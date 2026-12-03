@@ -194,6 +194,59 @@ class EventTests(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "'supr'"):
             kitbuf.Mods(supr=True)
 
+    def test_repr_and_equality(self):
+        Event, Mods = kitbuf.Event, kitbuf.Mods
+        reprs = [
+            (Event.Redraw(), "Event.Redraw()"),
+            (Event.Wake(), "Event.Wake()"),
+            (Event.Resize(80, 24), "Event.Resize(width=80, height=24)"),
+            (Event.Focus(True), "Event.Focus(focused=True)"),
+            (Event.Dialog(False), "Event.Dialog(ok=False)"),
+            (
+                Event.Key("q", text="q", mods=Mods(ctrl=True)),
+                "Event.Key(key='q', state='press', text='q', mods=Mods(ctrl=True))",
+            ),
+            (
+                Event.Key("'", "repeat", "\"\\\n\x00é"),
+                "Event.Key(key=\"'\", state='repeat', text='\"\\\\\\n\\x00é', mods=Mods())",
+            ),
+            # Floats show the shortest digits that round-trip the stored f32.
+            (
+                Event.Mouse("scroll", 10 / 3, 1e-5, 1, 2, dy=-1, mods=Mods(shift=True, super_key=True)),
+                (
+                    "Event.Mouse(kind='scroll', x=3.3333333, y=1e-05, col=1, row=2, button=None,"
+                    " dx=0.0, dy=-1.0, mods=Mods(shift=True, super_key=True))"
+                ),
+            ),
+            (
+                Event.Mouse("press", 12.5, 0, button="left", mods=Mods(alt=True)),
+                (
+                    "Event.Mouse(kind='press', x=12.5, y=0.0, col=0, row=0, button='left',"
+                    " dx=0.0, dy=0.0, mods=Mods(alt=True))"
+                ),
+            ),
+            (Mods(), "Mods()"),
+            (
+                Mods(shift=True, ctrl=True, alt=True, super_key=True),
+                "Mods(shift=True, ctrl=True, alt=True, super_key=True)",
+            ),
+        ]
+        values = [value for value, _ in reprs]
+        for value, expected in reprs:
+            with self.subTest(expected):
+                self.assertEqual(repr(value), expected)
+                self.assertEqual(eval(expected, {"Event": Event, "Mods": Mods}), value)
+                # Each value equals only itself among the others.
+                equal = [value == other for other in values]
+                self.assertEqual(equal, [value is other for other in values])
+        self.assertNotEqual(Event.Key("a"), Event.Key("a", "release"))
+        self.assertNotEqual(Event.Mouse("move", 1, 2), Event.Mouse("move", 1, 2.5))
+        self.assertNotEqual(Event.Redraw(), None)
+        self.assertEqual(len({Mods(ctrl=True), Mods(ctrl=True), Mods()}), 2)
+        # Events define equality, but no hash since they hold floats.
+        with self.assertRaises(TypeError):
+            hash(Event.Redraw())
+
 
 class WindowTests(unittest.TestCase):
     def setUp(self):
