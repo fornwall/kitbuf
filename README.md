@@ -16,7 +16,7 @@ Rex and kitty versions. Opening a window in another terminal returns an error.
 Unix only: on other platforms the crate is empty.
 
 The [Python bindings](https://github.com/fornwall/kitbuf/tree/main/python)
-accept pixel buffers from e.g. NumPy, Cairo and Skia.
+accept pixel buffers from e.g. Matplotlib and Skia.
 
 ```rust,no_run
 use kitbuf::{Event, Key, Window, rgb};
