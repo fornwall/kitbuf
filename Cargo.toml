@@ -1,6 +1,6 @@
 [package]
 name = "kitbuf"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 description = "A full-screen pixel canvas in the terminal, drawn with the kitty graphics protocol"
