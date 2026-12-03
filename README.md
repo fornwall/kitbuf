@@ -192,11 +192,11 @@ def main():
             previous = now
 
             match event:
-                case Event.Key(key="escape" | "q", state="press"):
+                case Event.KeyDown(key="escape" | "q"):
                     break
-                case Event.Key(key=" ", state="press"):
+                case Event.KeyDown(key=" ", repeat=False):
                     demo.toggle_pause()
-                case Event.Key(key="r", state="press"):
+                case Event.KeyDown(key="r"):
                     demo.reset()
                 case Event.Mouse() as mouse:
                     demo.mouse(mouse.kind, mouse.button, mouse.x, mouse.y, mouse.dy)
@@ -232,23 +232,24 @@ if __name__ == "__main__":
   `None` for no limit), `show_fps` (`False`), and `background` (black). Out
   of range values raise `ValueError`.
 - Iterate over `window`, or call `next(window, None)` for a single event.
-  Match `Event.Redraw`, `Event.Key` (press, repeat, release), `Event.Mouse`
-  (canvas pixel coordinates), `Event.Resize`, `Event.Focus`, `Event.Dialog`,
-  or `Event.Wake` (woken by another thread). Ctrl+C ends the loop.
+  Match `Event.Redraw`, `Event.KeyDown` (a press, or an auto-repeat with
+  `repeat=True`), `Event.KeyUp`, `Event.Mouse` (canvas pixel coordinates),
+  `Event.Resize`, `Event.Focus`, `Event.Dialog`, or `Event.Wake` (woken by
+  another thread). Ctrl+C ends the loop.
   A terminal failure raises `OSError`.
   Annotate event handlers with `WindowEvent`, the union of these variants, so
-  type checkers can confirm that a `match` covers them all. `KeyState`,
-  `MouseKind` and `Button` name the string values of event fields.
+  type checkers can confirm that a `match` covers them all. `MouseKind` and
+  `Button` name the string values of event fields.
 - Key and mouse events carry the held modifiers as `Mods` (`shift`, `ctrl`,
   `alt` and `super_key`). A pattern such as `mods=Mods(ctrl=True)` matches
   whatever other modifiers are also held, so put a case for Ctrl+Shift before
   one for Ctrl. To test a handler, construct the events it receives, such as
-  `Event.Key("c", mods=Mods(ctrl=True))` or
+  `Event.KeyDown("c", mods=Mods(ctrl=True))` or
   `Event.Mouse("press", 10, 20, button="left")`. Events and modifiers compare
   equal by value and print as such constructor calls.
-- `Event.Key.key` names a character key by its lowercase character, such as
-  `"a"`, and function keys `"f1"` to `"f35"`. `Keys` holds the other names.
-  Match `case Event.Key(key=Keys.ESCAPE)` so that type checkers catch a
+- Key events name a character key by its lowercase character, such as `"a"`,
+  and function keys `"f1"` to `"f35"`. `Keys` holds the other names. Match
+  `case Event.KeyDown(key=Keys.ESCAPE)` so that type checkers catch a
   misspelled name.
 - On `Event.Redraw`, use `window.size` for the canvas width and height in
   pixels. Draw into your buffer and call `window.present(pixels)`. Resize the

@@ -19,8 +19,6 @@
       show_if_no_docstring: true
       show_labels: false
 
-::: kitbuf.KeyState
-
 ::: kitbuf.MouseKind
 
 ::: kitbuf.Button

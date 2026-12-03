@@ -23,9 +23,9 @@ alternate = rgb(35, 105, 75)
 with Window() as window:
     for event in window:
         match event:
-            case Event.Key(key="q", state="press"):
+            case Event.KeyDown(key="q"):
                 break
-            case Event.Key(key=" ", state="press"):
+            case Event.KeyDown(key=" "):
                 color, alternate = alternate, color
                 window.request_redraw()
             case Event.Redraw():

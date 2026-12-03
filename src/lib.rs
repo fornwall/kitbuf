@@ -206,7 +206,7 @@ impl Window {
         Ok(self.inner()?.mouse_pos())
     }
 
-    /// Return whether a key is held. Pass a name from `Event.Key.key`.
+    /// Return whether a key is held. Pass a name from `Event.KeyDown.key`.
     ///
     /// Pass a character such as `"a"` or a name such as `Keys.SHIFT`. An
     /// unknown name, including an uppercase character, raises `ValueError`.

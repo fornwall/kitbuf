@@ -7,7 +7,6 @@ from typing_extensions import disjoint_base
 __all__ = [
     "Button",
     "Event",
-    "KeyState",
     "Keys",
     "Mods",
     "MouseKind",
@@ -18,9 +17,6 @@ __all__ = [
     "WindowEvent",
     "rgb",
 ]
-
-type KeyState = Literal["press", "repeat", "release"]
-"""The values of `Event.Key.state`."""
 
 type MouseKind = Literal["press", "release", "move", "scroll"]
 """The values of `Event.Mouse.kind`."""
@@ -45,7 +41,7 @@ class Mods:
     """Modifier keys held during a key or mouse event.
 
     Construct one to build events for tests, such as
-    `Event.Key("c", mods=Mods(ctrl=True))`. In a `case`, a pattern such as
+    `Event.KeyDown("c", mods=Mods(ctrl=True))`. In a `case`, a pattern such as
     `Mods(ctrl=True)` matches whatever other modifiers are also held.
     """
 
@@ -72,9 +68,9 @@ class Mods:
 
 @final
 class Keys:
-    """Names of keys, as `Event.Key.key` reports them and `Window.is_key_down` accepts them.
+    """Names of keys, as key events report them and `Window.is_key_down` accepts them.
 
-    Match `case Event.Key(key=Keys.ESCAPE)` rather than `key="escape"`, so that
+    Match `case Event.KeyDown(key=Keys.ESCAPE)` rather than `key="escape"`, so that
     type checkers report a misspelled name. Character keys are named by their
     unshifted, lowercase character, such as `"a"`, and function keys by `"f1"`
     through `"f35"`.
@@ -103,7 +99,7 @@ class Keys:
 
 @disjoint_base
 class Event:
-    """Match the event returned by a window against one of its seven variants.
+    """Match the event returned by a window against one of its variants.
 
     Events compare equal when their variants and fields are equal.
     """
@@ -158,17 +154,18 @@ class Event:
         def __new__(cls) -> Self: ...
 
     @final
-    class Key(Event):
-        """A key changed state. For example, `case Event.Key(key="q", state="press")`.
+    class KeyDown(Event):
+        """A key went down or auto-repeats. For example, `case Event.KeyDown(key="q")`.
 
-        When constructing one, `state` defaults to `"press"` and `mods` to `Mods()`.
+        Match `repeat=False` to ignore auto-repeat. When constructing one,
+        `mods` defaults to `Mods()`.
         """
 
-        __match_args__ = ("key", "state", "text", "mods")
+        __match_args__ = ("key", "repeat", "text", "mods")
         def __new__(
             cls,
             key: str,
-            state: KeyState = ...,
+            repeat: bool = False,
             text: str | None = None,
             mods: Mods = ...,
         ) -> Self: ...
@@ -182,11 +179,27 @@ class Event:
             codes use `"other:<code>"`.
             """
         @property
-        def state(self) -> KeyState:
-            """One of `"press"`, `"repeat"` or `"release"`."""
+        def repeat(self) -> bool:
+            """True when the key auto-repeats while held, False when it went down."""
         @property
         def text(self) -> str | None:
             """Text produced by this key, when available. Shift+A can produce `"A"`."""
+        @property
+        def mods(self) -> Mods:
+            """Modifiers held during the event."""
+
+    @final
+    class KeyUp(Event):
+        """A key went up. For example, `case Event.KeyUp(key=Keys.SHIFT)`.
+
+        When constructing one, `mods` defaults to `Mods()`.
+        """
+
+        __match_args__ = ("key", "mods")
+        def __new__(cls, key: str, mods: Mods = ...) -> Self: ...
+        @property
+        def key(self) -> str:
+            """The unshifted key name, as for `Event.KeyDown.key`."""
         @property
         def mods(self) -> Mods:
             """Modifiers held during the event."""
@@ -245,7 +258,8 @@ class Event:
 type WindowEvent = (
     Event.Redraw
     | Event.Resize
-    | Event.Key
+    | Event.KeyDown
+    | Event.KeyUp
     | Event.Mouse
     | Event.Focus
     | Event.Dialog
@@ -379,7 +393,7 @@ class Window:
     def mouse_pos(self) -> tuple[float, float] | None:
         """The latest pointer position in canvas pixels, or None before the first mouse event."""
     def is_key_down(self, key: str) -> bool:
-        """Return whether a key is held. Pass a name from `Event.Key.key`.
+        """Return whether a key is held. Pass a name from `Event.KeyDown.key`.
 
         Pass a character such as `"a"` or a name such as `Keys.SHIFT`. An
         unknown name, including an uppercase character, raises `ValueError`.

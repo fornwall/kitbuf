@@ -4,7 +4,7 @@ use pyo3::{exceptions::PyValueError, intern, prelude::*, types::PyFloat};
 /// Modifier keys held during a key or mouse event.
 ///
 /// Construct one to build events for tests, such as
-/// `Event.Key("c", mods=Mods(ctrl=True))`. In a `case`, a pattern such as
+/// `Event.KeyDown("c", mods=Mods(ctrl=True))`. In a `case`, a pattern such as
 /// `Mods(ctrl=True)` matches whatever other modifiers are also held.
 #[pyclass(module = "kitbuf", frozen, eq, hash, get_all, from_py_object)]
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -64,7 +64,7 @@ impl From<kitbuf_core::Mods> for Mods {
     }
 }
 
-/// Match the event returned by a window against one of its seven variants.
+/// Match the event returned by a window against one of its variants.
 ///
 /// Events compare equal when their variants and fields are equal.
 #[pyclass(module = "kitbuf", frozen, eq)]
@@ -91,11 +91,12 @@ pub enum Event {
     },
     /// Another thread or a signal handler called `Waker.wake`. Several wakes may arrive as one.
     Wake {},
-    /// A key changed state. For example, `case Event.Key(key="q", state="press")`.
+    /// A key went down or auto-repeats. For example, `case Event.KeyDown(key="q")`.
     ///
-    /// When constructing one, `state` defaults to `"press"` and `mods` to `Mods()`.
-    #[pyo3(constructor = (key, state=String::from("press"), text=None, mods=Mods::default()))]
-    Key {
+    /// Match `repeat=False` to ignore auto-repeat. When constructing one,
+    /// `mods` defaults to `Mods()`.
+    #[pyo3(constructor = (key, repeat=false, text=None, mods=Mods::default()))]
+    KeyDown {
         /// The unshifted key name.
         ///
         /// Character keys use the lowercase character itself, such as `"a"` or
@@ -103,10 +104,20 @@ pub enum Event {
         /// (`"escape"`), and function keys are `"f1"` through `"f35"`. Other
         /// codes use `"other:<code>"`.
         key: String,
-        /// One of `"press"`, `"repeat"` or `"release"`.
-        state: String,
+        /// True when the key auto-repeats while held, False when it went down.
+        repeat: bool,
         /// Text produced by this key, when available. Shift+A can produce `"A"`.
         text: Option<String>,
+        /// Modifiers held during the event.
+        mods: Mods,
+    },
+    /// A key went up. For example, `case Event.KeyUp(key=Keys.SHIFT)`.
+    ///
+    /// When constructing one, `mods` defaults to `Mods()`.
+    #[pyo3(constructor = (key, mods=Mods::default()))]
+    KeyUp {
+        /// The unshifted key name, as for `Event.KeyDown.key`.
+        key: String,
         /// Modifiers held during the event.
         mods: Mods,
     },
@@ -166,16 +177,21 @@ impl Event {
             }
             Self::Focus { focused } => format!("Event.Focus(focused={})", bool_repr(*focused)),
             Self::Dialog { ok } => format!("Event.Dialog(ok={})", bool_repr(*ok)),
-            Self::Key {
+            Self::KeyDown {
                 key,
-                state,
+                repeat,
                 text,
                 mods,
             } => format!(
-                "Event.Key(key={}, state={}, text={}, mods={})",
+                "Event.KeyDown(key={}, repeat={}, text={}, mods={})",
                 str_repr(Some(key))?,
-                str_repr(Some(state))?,
+                bool_repr(*repeat),
                 str_repr(text.as_deref())?,
+                mods.__repr__(),
+            ),
+            Self::KeyUp { key, mods } => format!(
+                "Event.KeyUp(key={}, mods={})",
+                str_repr(Some(key))?,
                 mods.__repr__(),
             ),
             Self::Mouse {
@@ -212,17 +228,18 @@ impl From<kitbuf_core::Event> for Event {
             NativeEvent::Focus(focused) => Self::Focus { focused },
             NativeEvent::Dialog { ok } => Self::Dialog { ok },
             NativeEvent::Wake => Self::Wake {},
-            NativeEvent::Key(event) => Self::Key {
-                key: key_name(event.key),
-                state: match event.state {
-                    KeyState::Press => "press",
-                    KeyState::Repeat => "repeat",
-                    KeyState::Release => "release",
+            NativeEvent::Key(event) => {
+                let (key, mods) = (key_name(event.key), event.mods.into());
+                match event.state {
+                    KeyState::Release => Self::KeyUp { key, mods },
+                    state => Self::KeyDown {
+                        key,
+                        repeat: state == KeyState::Repeat,
+                        text: event.text,
+                        mods,
+                    },
                 }
-                .into(),
-                text: event.text,
-                mods: event.mods.into(),
-            },
+            }
             NativeEvent::Mouse(event) => {
                 let (kind, button, dx, dy) = match event.kind {
                     MouseKind::Press(button) => ("press", Some(button), 0.0, 0.0),

@@ -251,12 +251,12 @@ class PackageTests(unittest.TestCase):
 class EventTests(unittest.TestCase):
     def test_construct_events(self):
         # Programs build events to test their handlers.
-        key = kitbuf.Event.Key("c", mods=kitbuf.Mods(ctrl=True))
-        self.assertEqual((key.key, key.state, key.text), ("c", "press", None))
+        key = kitbuf.Event.KeyDown("c", mods=kitbuf.Mods(ctrl=True))
+        self.assertEqual((key.key, key.repeat, key.text), ("c", False, None))
         mods = key.mods
         self.assertEqual((mods.shift, mods.ctrl, mods.alt, mods.super_key), (False, True, False, False))
         match key:
-            case kitbuf.Event.Key("c", "press", None, kitbuf.Mods(ctrl=True)):
+            case kitbuf.Event.KeyDown("c", False, None, kitbuf.Mods(ctrl=True)):
                 pass
             case _:
                 self.fail(f"{key} does not match")
@@ -284,13 +284,14 @@ class EventTests(unittest.TestCase):
             (Event.Focus(True), "Event.Focus(focused=True)"),
             (Event.Dialog(False), "Event.Dialog(ok=False)"),
             (
-                Event.Key("q", text="q", mods=Mods(ctrl=True)),
-                "Event.Key(key='q', state='press', text='q', mods=Mods(ctrl=True))",
+                Event.KeyDown("q", text="q", mods=Mods(ctrl=True)),
+                "Event.KeyDown(key='q', repeat=False, text='q', mods=Mods(ctrl=True))",
             ),
             (
-                Event.Key("'", "repeat", "\"\\\n\x00é"),
-                "Event.Key(key=\"'\", state='repeat', text='\"\\\\\\n\\x00é', mods=Mods())",
+                Event.KeyDown("'", True, "\"\\\n\x00é"),
+                "Event.KeyDown(key=\"'\", repeat=True, text='\"\\\\\\n\\x00é', mods=Mods())",
             ),
+            (Event.KeyUp("q", Mods(shift=True)), "Event.KeyUp(key='q', mods=Mods(shift=True))"),
             # Floats show the shortest digits that round-trip the stored f32.
             (
                 Event.Mouse("scroll", 10 / 3, 1e-5, 1, 2, dy=-1, mods=Mods(shift=True, super_key=True)),
@@ -320,7 +321,7 @@ class EventTests(unittest.TestCase):
                 # Each value equals only itself among the others.
                 equal = [value == other for other in values]
                 self.assertEqual(equal, [value is other for other in values])
-        self.assertNotEqual(Event.Key("a"), Event.Key("a", "release"))
+        self.assertNotEqual(Event.KeyDown("a"), Event.KeyUp("a"))
         self.assertNotEqual(Event.Mouse("move", 1, 2), Event.Mouse("move", 1, 2.5))
         self.assertNotEqual(Event.Redraw(), None)
         self.assertEqual(len({Mods(ctrl=True), Mods(ctrl=True), Mods()}), 2)
@@ -472,7 +473,7 @@ class WindowTests(unittest.TestCase):
 
     def test_key_names(self):
         with kitbuf.Window() as window:
-            # Each name in Keys is one that Event.Key.key can report.
+            # Each name in Keys is one that key events can report.
             for name, value in vars(kitbuf.Keys).items():
                 if name.isupper():
                     with self.subTest(name):

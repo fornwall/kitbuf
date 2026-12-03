@@ -154,11 +154,11 @@ def main():
             previous = now
 
             match event:
-                case Event.Key(key="escape" | "q", state="press"):
+                case Event.KeyDown(key="escape" | "q"):
                     break
-                case Event.Key(key=" ", state="press"):
+                case Event.KeyDown(key=" ", repeat=False):
                     demo.toggle_pause()
-                case Event.Key(key="r", state="press"):
+                case Event.KeyDown(key="r"):
                     demo.reset()
                 case Event.Mouse() as mouse:
                     demo.mouse(mouse.kind, mouse.button, mouse.x, mouse.y, mouse.dy)
