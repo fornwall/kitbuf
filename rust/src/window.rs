@@ -621,7 +621,8 @@ fn kitty_before_0_49(reply: &str) -> Option<&str> {
 /// What the terminal said about itself at startup.
 #[derive(Debug, Default)]
 struct Probe {
-    graphics: Vec<String>,
+    /// Successful replies to the image upload and frame edit probes, in order.
+    graphics: [bool; 2],
     keyboard: bool,
     pixel_mouse: Option<bool>,
     resize_reports: Option<bool>,
@@ -648,32 +649,18 @@ impl Term {
             writer: None,
         };
         let probe = term.probe()?;
-        let mut replies = probe.graphics.iter();
-        for what in ["the kitty graphics protocol", "kitty graphics animation"] {
-            let reply = replies.next().map(String::as_str);
-            if reply == Some("OK") {
-                continue;
+        for (supported, message) in probe.graphics.into_iter().zip([
+            "terminal does not support the kitty graphics protocol",
+            "terminal does not support kitty graphics animation",
+        ]) {
+            if !supported {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, message));
             }
-            let reply = reply.map_or_default(|r| format!(" (it replied {r:?})"));
-            let tmux = if std::env::var_os("TMUX").is_some() {
-                "; tmux is not supported"
-            } else {
-                ""
-            };
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!(
-                    "this terminal does not support {what}{reply}, which kitbuf needs (Ghostty 1.4+ and kitty 0.49+ do){tmux}"
-                ),
-            ));
         }
         if let Some(version) = probe.version.as_deref().and_then(kitty_before_0_49) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                format!(
-                    "kitty {version} garbles animation frames sent in chunks, which kitbuf needs: \
-                     please upgrade to kitty 0.49 or later"
-                ),
+                format!("kitty 0.49 or later required (found {version})"),
             ));
         }
         term.pixel_mouse = probe.pixel_mouse.unwrap_or(false);
@@ -685,7 +672,7 @@ impl Term {
         let size = term.tty.size()?.grid(probe.cell).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::Unsupported,
-                "the terminal does not report its size in pixels",
+                "terminal did not report its pixel size",
             )
         })?;
 
@@ -718,12 +705,17 @@ impl Term {
         kitty::probe(&mut out);
         out.extend_from_slice(b"\x1b[?u\x1b[?1016$p\x1b[?2048$p\x1b[16t\x1b[>0q");
         let mut probe = Probe::default();
+        let mut graphics = probe.graphics.iter_mut();
         let mut user_input = VecDeque::new();
         self.query(out, QUERY_TIMEOUT, |input| match input {
             Input::Graphics {
                 id: kitty::PROBE_ID,
-                message,
-            } => probe.graphics.push(message),
+                ok,
+            } => {
+                if let Some(reply) = graphics.next() {
+                    *reply = ok;
+                }
+            }
             Input::KeyboardFlags => probe.keyboard = true,
             Input::Mode { mode: 1016, status } => {
                 probe.pixel_mouse = Some(matches!(status, 1..=3));

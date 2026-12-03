@@ -196,10 +196,10 @@ pub(crate) enum Input {
         width: u16,
         height: u16,
     },
-    /// Kitty graphics reply: image id and message (`OK` on success).
+    /// Kitty graphics reply for an image and whether it succeeded.
     Graphics {
         id: u32,
-        message: String,
+        ok: bool,
     },
     /// XTVERSION reply: terminal name and version, like `kitty(0.51.1)`.
     Version(String),
@@ -355,7 +355,7 @@ fn string_input(kind: u8, body: &[u8]) -> Option<Input> {
         .ok()?;
     Some(Input::Graphics {
         id,
-        message: message.to_owned(),
+        ok: message == "OK",
     })
 }
 
@@ -677,10 +677,7 @@ mod tests {
         assert_eq!(
             out,
             [
-                Input::Graphics {
-                    id: 31,
-                    message: "OK".into()
-                },
+                Input::Graphics { id: 31, ok: true },
                 Input::KeyboardFlags,
                 Input::Mode {
                     mode: 1016,

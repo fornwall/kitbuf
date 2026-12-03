@@ -45,7 +45,7 @@ class PackageTests(unittest.TestCase):
             timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("does not support the kitty graphics protocol", result.stdout)
+        self.assertEqual(result.stdout, "terminal does not support the kitty graphics protocol\n")
 
 
 class WindowTests(unittest.TestCase):
