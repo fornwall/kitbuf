@@ -35,10 +35,9 @@ const ESCAPE_TIMEOUT: Duration = Duration::from_millis(20);
 const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
 const SYNC_END: &[u8] = b"\x1b[?2026l";
 
-/// Leaves the terminal as it was found, then requests the device attributes,
-/// which the terminal answers after any replies still on their way.
+/// Restores terminal modes and leaves the alternate screen.
 const TEARDOWN: &[u8] = b"\x1b[<u\x1b[?2048l\x1b[?1004l\x1b[?1016l\x1b[?1006l\x1b[?1003l\
-\x1b]111\x1b\\\x1b[0m\x1b[2J\x1b[?7h\x1b[?25h\x1b[?1049l\x1b[c";
+\x1b]111\x1b\\\x1b[0m\x1b[2J\x1b[?7h\x1b[?25h\x1b[?1049l";
 
 /// Options for opening a [`Window`], created by [`Window::builder`].
 #[derive(Debug, Clone, Copy)]
@@ -709,15 +708,42 @@ impl Term {
         Ok((term, size))
     }
 
-    /// Queries the terminal's capabilities, ending with a device attributes
-    /// request that every terminal answers.
+    /// Queries the terminal's capabilities.
     fn probe(&mut self) -> io::Result<Probe> {
         let mut out = Vec::new();
         kitty::probe(&mut out);
-        out.extend_from_slice(b"\x1b[?u\x1b[?1016$p\x1b[?2048$p\x1b[16t\x1b[>0q\x1b[c");
-        let deadline = Instant::now() + QUERY_TIMEOUT;
-        self.tty.write_until(&out, deadline)?;
+        out.extend_from_slice(b"\x1b[?u\x1b[?1016$p\x1b[?2048$p\x1b[16t\x1b[>0q");
         let mut probe = Probe::default();
+        self.query(out, QUERY_TIMEOUT, |input| match input {
+            Input::Graphics {
+                id: kitty::PROBE_ID,
+                message,
+            } => probe.graphics.push(message),
+            Input::KeyboardFlags => probe.keyboard = true,
+            Input::Mode { mode: 1016, status } => {
+                probe.pixel_mouse = Some(matches!(status, 1 | 2));
+            }
+            Input::Mode { mode: 2048, status } => {
+                probe.resize_reports = Some(matches!(status, 1 | 2));
+            }
+            Input::CellSize { width, height } => probe.cell = (width, height),
+            Input::Version(version) => probe.version = Some(version),
+            _ => {}
+        })?;
+        Ok(probe)
+    }
+
+    /// Appends a device attributes request and consumes replies through its
+    /// answer. The write and reads share one deadline.
+    fn query(
+        &mut self,
+        mut commands: Vec<u8>,
+        timeout: Duration,
+        mut reply: impl FnMut(Input),
+    ) -> io::Result<()> {
+        commands.extend_from_slice(b"\x1b[c");
+        let deadline = Instant::now() + timeout;
+        self.tty.write_until(&commands, deadline)?;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -728,23 +754,10 @@ impl Term {
             }
             self.read(left)?;
             for input in self.pending.drain(..) {
-                match input {
-                    Input::Graphics {
-                        id: kitty::PROBE_ID,
-                        message,
-                    } => probe.graphics.push(message),
-                    Input::KeyboardFlags => probe.keyboard = true,
-                    Input::Mode { mode: 1016, status } => {
-                        probe.pixel_mouse = Some(matches!(status, 1 | 2));
-                    }
-                    Input::Mode { mode: 2048, status } => {
-                        probe.resize_reports = Some(matches!(status, 1 | 2));
-                    }
-                    Input::CellSize { width, height } => probe.cell = (width, height),
-                    Input::Version(version) => probe.version = Some(version),
-                    Input::DeviceAttributes => return Ok(probe),
-                    _ => {}
+                if matches!(input, Input::DeviceAttributes) {
+                    return Ok(());
                 }
+                reply(input);
             }
         }
     }
@@ -886,20 +899,7 @@ impl Term {
         // A delete command also cancels a chunked upload.
         kitty::delete_canvas(&mut out);
         out.extend_from_slice(TEARDOWN);
-        let deadline = Instant::now() + CLOSE_TIMEOUT;
-        if self.tty.write_until(&out, deadline).is_err() {
-            return;
-        }
-        while !self
-            .pending
-            .iter()
-            .any(|i| matches!(i, Input::DeviceAttributes))
-        {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() || self.read(left).is_err() {
-                return;
-            }
-        }
+        self.query(out, CLOSE_TIMEOUT, |_| {}).ok();
     }
 }
 
