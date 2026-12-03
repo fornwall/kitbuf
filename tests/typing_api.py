@@ -3,7 +3,7 @@
 from array import array
 from typing import Literal, assert_never, assert_type
 
-from kitbuf import Event, Window, rgb
+from kitbuf import Button, Event, KeyState, MouseKind, Window, WindowEvent, rgb
 
 
 def draw() -> None:
@@ -35,6 +35,26 @@ def draw() -> None:
                     assert_never(event)
 
 
+def handle(event: WindowEvent) -> None:
+    match event:
+        case Event.Key():
+            assert_type(event.state, KeyState)
+        case Event.Mouse():
+            assert_type(event.kind, MouseKind)
+            assert_type(event.button, Button | None)
+        case Event.Redraw() | Event.Resize() | Event.Focus() | Event.Dialog():
+            pass
+        case _:
+            assert_never(event)
+
+
+def handle_window(window: Window) -> None:
+    for event in window:
+        handle(event)
+    if event := window.next_event():
+        handle(event)
+
+
 def invalid_calls(window: Window, key: Event.Key) -> None:
     # Each ignore must suppress an error in both checkers.
     # pyrefly: ignore[bad-argument-type]
@@ -43,3 +63,5 @@ def invalid_calls(window: Window, key: Event.Key) -> None:
     window.set_scale("two")  # ty: ignore[invalid-argument-type]
     # pyrefly: ignore[missing-attribute]
     key.button  # ty: ignore[missing-attribute]
+    # pyrefly: ignore[bad-assignment]
+    _button: Button = "wheel"  # ty: ignore[invalid-assignment]

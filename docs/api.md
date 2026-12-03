@@ -6,6 +6,14 @@
 
 ::: kitbuf.Event
 
+::: kitbuf.WindowEvent
+
 ::: kitbuf.Mods
+
+::: kitbuf.KeyState
+
+::: kitbuf.MouseKind
+
+::: kitbuf.Button
 
 ::: kitbuf.UnsupportedTerminalError

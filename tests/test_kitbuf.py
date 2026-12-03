@@ -1,3 +1,4 @@
+import ast
 import ctypes
 import os
 import struct
@@ -9,6 +10,7 @@ from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import dedent
+from typing import get_args
 from unittest.mock import patch
 
 import kitbuf
@@ -19,6 +21,30 @@ class PackageTests(unittest.TestCase):
         package = files(kitbuf)
         self.assertTrue(package.joinpath("py.typed").is_file())
         self.assertTrue(package.joinpath("__init__.pyi").is_file())
+
+    def test_type_aliases(self):
+        def aliases(name):
+            tree = ast.parse(files(kitbuf).joinpath(name).read_text())
+            return {
+                node.name.id: ast.dump(node.value)
+                for node in ast.walk(tree)
+                if isinstance(node, ast.TypeAlias)
+            }
+
+        # The aliases are written twice: for runtime use and in the stub.
+        runtime = aliases("__init__.py")
+        self.assertEqual(runtime, aliases("__init__.pyi"))
+        for name in runtime:
+            self.assertIn(name, kitbuf.__all__)
+            alias = getattr(kitbuf, name)
+            self.assertEqual((alias.__name__, alias.__module__), (name, "kitbuf"))
+            self.assertTrue(get_args(alias.__value__))
+        variants = {value for value in vars(kitbuf.Event).values() if isinstance(value, type)}
+        self.assertEqual(set(get_args(kitbuf.WindowEvent.__value__)), variants)
+        self.assertFalse(hasattr(kitbuf, "Missing"))
+        # Programs that never use the aliases do not pay for importing typing.
+        probe = "import sys, kitbuf; kitbuf.Window; assert 'typing' not in sys.modules"
+        subprocess.run([sys.executable, "-Ic", probe], check=True)
 
     def test_unsupported_terminal(self):
         self.assertTrue(issubclass(kitbuf.UnsupportedTerminalError, OSError))

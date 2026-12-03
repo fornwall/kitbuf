@@ -4,11 +4,26 @@ from typing import Literal, Never, Self, final
 
 from typing_extensions import disjoint_base
 
-__all__ = ["Event", "Mods", "UnsupportedTerminalError", "Window", "rgb"]
+__all__ = [
+    "Button",
+    "Event",
+    "KeyState",
+    "Mods",
+    "MouseKind",
+    "UnsupportedTerminalError",
+    "Window",
+    "WindowEvent",
+    "rgb",
+]
 
-type _KeyState = Literal["press", "repeat", "release"]
-type _MouseKind = Literal["press", "release", "move", "scroll"]
-type _Button = Literal["left", "middle", "right", "back", "forward"]
+type KeyState = Literal["press", "repeat", "release"]
+"""The values of `Event.Key.state`."""
+
+type MouseKind = Literal["press", "release", "move", "scroll"]
+"""The values of `Event.Mouse.kind`."""
+
+type Button = Literal["left", "middle", "right", "back", "forward"]
+"""The values of `Event.Mouse.button`, apart from None."""
 
 class UnsupportedTerminalError(OSError):
     """The terminal lacks a capability required to open a kitbuf window."""
@@ -84,7 +99,7 @@ class Event:
 
         __match_args__ = ("key", "state", "text", "mods")
         def __new__(
-            cls, key: str, state: _KeyState, text: str | None, mods: Mods
+            cls, key: str, state: KeyState, text: str | None, mods: Mods
         ) -> Self: ...
         @property
         def key(self) -> str:
@@ -95,7 +110,7 @@ class Event:
             `"page_up"` and `"f1"` through `"f35"`. Other codes use `"other:<code>"`.
             """
         @property
-        def state(self) -> _KeyState:
+        def state(self) -> KeyState:
             """One of `"press"`, `"repeat"` or `"release"`."""
         @property
         def text(self) -> str | None:
@@ -111,18 +126,18 @@ class Event:
         __match_args__ = ("kind", "x", "y", "col", "row", "button", "dx", "dy", "mods")
         def __new__(
             cls,
-            kind: _MouseKind,
+            kind: MouseKind,
             x: float,
             y: float,
             col: int,
             row: int,
-            button: _Button | None,
+            button: Button | None,
             dx: float,
             dy: float,
             mods: Mods,
         ) -> Self: ...
         @property
-        def kind(self) -> _MouseKind:
+        def kind(self) -> MouseKind:
             """One of `"press"`, `"release"`, `"move"` or `"scroll"`."""
         @property
         def x(self) -> float:
@@ -137,7 +152,7 @@ class Event:
         def row(self) -> int:
             """Zero-based terminal row under the pointer."""
         @property
-        def button(self) -> _Button | None:
+        def button(self) -> Button | None:
             """Button pressed or released, or None for motion and scrolling.
 
             Possible names are `"left"`, `"middle"`, `"right"`, `"back"` and `"forward"`.
@@ -152,7 +167,14 @@ class Event:
         def mods(self) -> Mods:
             """Modifiers held during the event."""
 
-type _WindowEvent = Event.Redraw | Event.Resize | Event.Key | Event.Mouse | Event.Focus | Event.Dialog
+type WindowEvent = (
+    Event.Redraw | Event.Resize | Event.Key | Event.Mouse | Event.Focus | Event.Dialog
+)
+"""Any event a window returns.
+
+Annotate event handlers with it rather than `Event`, so that type checkers
+know the variants and can confirm a `match` handles them all.
+"""
 
 @final
 class Window:
@@ -190,8 +212,8 @@ class Window:
     def close(self) -> None:
         """Restore the terminal. Calling this again is harmless."""
     def __iter__(self) -> Self: ...
-    def __next__(self) -> _WindowEvent: ...
-    def next_event(self) -> _WindowEvent | None:
+    def __next__(self) -> WindowEvent: ...
+    def next_event(self) -> WindowEvent | None:
         """Wait for an `Event` variant, or return None on close or connection failure."""
     def size(self) -> tuple[int, int]:
         """Return the canvas width and height in pixels."""

@@ -232,6 +232,9 @@ if __name__ == "__main__":
 - Iterate over `window` or call `window.next_event()`. Match `Event.Redraw`,
   `Event.Key` (press, repeat, release), `Event.Mouse` (canvas pixel coordinates),
   `Event.Resize`, `Event.Focus`, or `Event.Dialog`. Ctrl+C ends the loop.
+  Annotate event handlers with `WindowEvent`, the union of these variants, so
+  type checkers can confirm that a `match` covers them all. `KeyState`,
+  `MouseKind` and `Button` name the string values of event fields.
 - On `Event.Redraw`, use `window.size()` for the canvas width and height in
   pixels. Draw into your buffer and call `window.present(pixels)`. Resize the
   buffer when the canvas size changes.
