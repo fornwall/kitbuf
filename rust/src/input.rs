@@ -310,10 +310,10 @@ fn parse_escape(b: &[u8]) -> Option<Parsed> {
     match *b.get(1)? {
         b'[' => parse_csi(b),
         b'_' | b'P' | b']' | b'^' | b'X' => parse_string(b),
-        b'O' => Some((
-            3,
-            letter_key(*b.get(2)?).map(|key| key_press(key, Mods::default(), None)),
-        )),
+        // An SS3 key, or else alt+shift+o followed by another key.
+        b'O' if let Some(key) = letter_key(*b.get(2)?) => {
+            Some((3, Some(key_press(key, Mods::default(), None))))
+        }
         ESC => Some((1, Some(key_press(Key::Escape, Mods::default(), None)))),
         _ => {
             let (len, mut input) = parse_one(&b[1..])?;
@@ -599,6 +599,7 @@ mod tests {
     };
     const CTRL: Mods = Mods { ctrl: true, ..NONE };
     const ALT: Mods = Mods { alt: true, ..NONE };
+    const ALT_SHIFT: Mods = Mods { alt: true, ..SHIFT };
 
     fn parse(bytes: &[u8]) -> VecDeque<Input> {
         let mut parser = Parser::default();
@@ -630,6 +631,9 @@ mod tests {
             ("\x1b[3~", (Key::Delete, NONE, Press, None)),
             ("\x1b[15;1:3~", (Key::F(5), NONE, Release, None)),
             ("\x1bOP", (Key::F(1), NONE, Press, None)),
+            // Alt+shift+o does not take the next key as part of an SS3 key.
+            ("\x1bO", (Key::Char('o'), ALT_SHIFT, Press, Some("O"))),
+            ("\x1b[A", (Key::Up, NONE, Press, None)),
             ("Å", (Key::Char('å'), SHIFT, Press, Some("Å"))),
             ("\x03", (Key::Char('c'), CTRL, Press, None)),
             ("\x1bb", (Key::Char('b'), ALT, Press, Some("b"))),
