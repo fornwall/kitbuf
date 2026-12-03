@@ -1,0 +1,27 @@
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "kitbuf"
+dynamic = ["version", "readme"]
+description = "A full-screen pixel canvas in the terminal, drawn with the kitty graphics protocol"
+requires-python = ">=3.11"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-*"]
+classifiers = [
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Rust",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/fornwall/kitbuf"
+
+[tool.maturin]
+locked = true
+python-source = "src"
+module-name = "kitbuf._kitbuf"

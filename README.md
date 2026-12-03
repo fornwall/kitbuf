@@ -13,6 +13,11 @@ Requires Ghostty 1.4+ or kitty 0.49+; opening a window in another terminal
 returns an error saying what is missing. Unix only: on other platforms the
 crate is empty.
 
+The [Python bindings](https://github.com/fornwall/kitbuf/tree/main/python)
+accept pixel buffers from the standard library, `NumPy`, Cairo, and Skia.
+With a Python 3.11+ virtual environment active and Rust installed, run
+`python -m pip install ./python` from the repository root.
+
 ```rust,no_run
 use kitbuf::{Event, Key, Window, rgb};
 
@@ -98,6 +103,11 @@ are enabled.
 ```sh
 cargo clippy --all-targets && cargo test
 ```
+
+To release both packages, update the version in `[workspace.package]`, refresh
+`Cargo.lock`, and tag that commit with `v` followed by the version. Pushing
+the tag triggers trusted publishing to crates.io from `release.yml` and to
+the Python Package Index from `ci.yml`. Both use the GitHub `release` environment.
 
 ## License
 
