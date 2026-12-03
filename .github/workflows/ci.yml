@@ -59,6 +59,11 @@ jobs:
 
   wheels:
     name: Python wheels (${{ matrix.target }})
+    env:
+      # Smaller extensions for the published wheels. maturin-action passes
+      # CARGO_* variables on to its manylinux containers.
+      CARGO_PROFILE_RELEASE_LTO: "true"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
     strategy:
       fail-fast: false
       matrix:
