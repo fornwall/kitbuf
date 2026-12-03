@@ -229,7 +229,7 @@ impl Window {
         &mut self,
         col: i32,
         row: i32,
-        text: String,
+        text: &str,
         fg: Option<i64>,
         bg: Option<i64>,
         bold: bool,

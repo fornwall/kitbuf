@@ -338,7 +338,7 @@ impl Explorer {
             "" => " mandelbrot ".to_owned(),
             place => format!(" mandelbrot · {place} "),
         };
-        window.text(1, 0, Text::new(title).fg(0x10_1010).bg(0xff_ffff).bold());
+        window.text(1, 0, Text::new(&title).fg(0x10_1010).bg(0xff_ffff).bold());
         // As many digits as it takes to tell neighboring pixels apart.
         let digits = (-(view.span / size.1 as f64).log10()).ceil().max(3.0) as usize;
         let zoom = View::home(size).span / view.span;
@@ -349,7 +349,7 @@ impl Explorer {
             view.y,
             view.max_iter(),
         );
-        window.text(1, 1, Text::new(info).bg(0).dim());
+        window.text(1, 1, Text::new(&info).bg(0).dim());
         let (_, rows) = window.cells();
         let hints = concat!(
             " drag/arrows move · scroll/+/- zoom · 1-4 places",

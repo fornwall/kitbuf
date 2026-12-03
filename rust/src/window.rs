@@ -404,9 +404,9 @@ impl Window {
     ///
     /// Like the pixels, text is drawn per frame: call this before every
     /// [`present`](Self::present) that should show it.
-    pub fn text(&mut self, col: i32, row: i32, text: impl Into<Text>) {
+    pub fn text<'a>(&mut self, col: i32, row: i32, text: impl Into<Text<'a>>) {
         if let Output::Terminal(term) = &mut self.output {
-            term.overlay.put(col, row, &text.into());
+            term.overlay.put(col, row, text.into());
         }
     }
 
@@ -910,7 +910,7 @@ impl Term {
             let label = format!("{} fps", fps.value.round() as u32);
             let col = i32::from(layout.cols) - label.len() as i32;
             self.overlay
-                .put(col, i32::from(layout.rows) - 1, &Text::new(label).dim());
+                .put(col, i32::from(layout.rows) - 1, Text::new(&label).dim());
         }
         if let Some(dialog) = dialog {
             dialog.draw(&mut self.overlay);

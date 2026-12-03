@@ -10,7 +10,7 @@ const ITALIC: u8 = 4;
 const UNDERLINE: u8 = 8;
 const REVERSE: u8 = 16;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Style {
     fg: Option<u32>,
     bg: Option<u32>,
@@ -18,6 +18,12 @@ struct Style {
 }
 
 impl Style {
+    const PLAIN: Self = Self {
+        fg: None,
+        bg: None,
+        attrs: 0,
+    };
+
     const fn colors(fg: u32, bg: u32, attrs: u8) -> Self {
         Self {
             fg: Some(fg),
@@ -51,26 +57,27 @@ impl Style {
 
 /// Styled text for [`Window::text`](crate::Window::text).
 ///
-/// Plain strings convert into unstyled text, while the builder methods add style:
+/// Plain strings convert into unstyled text, while the builder methods add
+/// style. It borrows the string, which the window copies:
 ///
 /// ```no_run
 /// # let mut window = kitbuf::Window::open(Default::default()).unwrap();
 /// window.text(2, 1, "plain");
 /// window.text(2, 2, kitbuf::Text::new("warning").fg(0xffcc00).bold());
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
-pub struct Text {
-    text: String,
+pub struct Text<'a> {
+    text: &'a str,
     style: Style,
 }
 
-impl Text {
+impl<'a> Text<'a> {
     /// Unstyled text.
-    pub fn new(text: impl Into<String>) -> Self {
+    pub const fn new(text: &'a str) -> Self {
         Self {
-            text: text.into(),
-            style: Style::default(),
+            text,
+            style: Style::PLAIN,
         }
     }
 
@@ -117,21 +124,15 @@ impl Text {
     }
 }
 
-impl From<&str> for Text {
-    fn from(text: &str) -> Self {
+impl<'a> From<&'a str> for Text<'a> {
+    fn from(text: &'a str) -> Self {
         Self::new(text)
     }
 }
 
-impl From<String> for Text {
-    fn from(text: String) -> Self {
+impl<'a> From<&'a String> for Text<'a> {
+    fn from(text: &'a String) -> Self {
         Self::new(text)
-    }
-}
-
-impl From<&String> for Text {
-    fn from(text: &String) -> Self {
-        Self::new(text.as_str())
     }
 }
 
@@ -143,11 +144,7 @@ struct Cell {
 
 const EMPTY: Cell = Cell {
     ch: ' ',
-    style: Style {
-        fg: None,
-        bg: None,
-        attrs: 0,
-    },
+    style: Style::PLAIN,
 };
 
 /// Text cells drawn this frame and last frame, so that only changes are sent.
@@ -188,8 +185,8 @@ impl Overlay {
     }
 
     /// Draws text starting at a cell, clipped to the screen. Each char takes one cell.
-    pub(crate) fn put(&mut self, col: i32, row: i32, text: &Text) {
-        self.put_str(col, row, &text.text, text.style);
+    pub(crate) fn put(&mut self, col: i32, row: i32, text: Text<'_>) {
+        self.put_str(col, row, text.text, text.style);
     }
 
     fn put_str(&mut self, col: i32, row: i32, text: &str, style: Style) {
@@ -400,13 +397,13 @@ mod tests {
         let mut overlay = Overlay::default();
         overlay.reset(4, 2);
         let red = |text| Text::new(text).fg(0xff_0000);
-        overlay.put(-2, 1, &red("abcdefgh"));
-        overlay.put(0, 2, &red("off screen"));
+        overlay.put(-2, 1, red("abcdefgh"));
+        overlay.put(0, 2, red("off screen"));
         assert_eq!(overlay.flush(), b"\x1b[2;1H\x1b[0;38;2;255;0;0mcdef\x1b[0m");
 
-        overlay.put(0, 1, &red("cdef"));
+        overlay.put(0, 1, red("cdef"));
         assert!(overlay.flush().is_empty(), "same visible cells");
-        overlay.put(0, 1, &red("cde"));
+        overlay.put(0, 1, red("cde"));
         assert_eq!(
             overlay.flush(),
             b"\x1b[2;4H\x1b[0m \x1b[0m",
@@ -419,8 +416,8 @@ mod tests {
         let mut overlay = Overlay::default();
         overlay.reset(4, 3);
         let put = |overlay: &mut Overlay| {
-            overlay.put(3, 0, &Text::new("x"));
-            overlay.put(0, 1, &Text::new("y"));
+            overlay.put(3, 0, Text::new("x"));
+            overlay.put(0, 1, Text::new("y"));
         };
         put(&mut overlay);
         let draw = b"\x1b[1;4H\x1b[0mx\x1b[2;1Hy\x1b[0m";
@@ -429,7 +426,7 @@ mod tests {
             draw,
             "position the cursor across a row boundary"
         );
-        overlay.put(0, 2, &Text::new("skip"));
+        overlay.put(0, 2, Text::new("skip"));
         overlay.discard();
         put(&mut overlay);
         assert!(
