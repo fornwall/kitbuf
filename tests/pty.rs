@@ -14,20 +14,20 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kitbuf::{Event, Window};
+use kitbuf::{Event, Key, Window};
 
 /// Set for the child process, which opens the window.
 const CHILD_ENV: &str = "KITBUF_TEST_CHILD";
 /// The request kitbuf sends after each frame.
 const FRAME_END: &[u8] = b"\x1b[5n";
 /// Requests the fake terminal answers, besides kitty graphics commands.
-const REPLIES: [(&[u8], &[u8]); 4] = [
+const REPLIES: [(&[u8], &[u8]); 5] = [
     // Kitty keyboard protocol flags.
     (b"\x1b[?u", b"\x1b[?0u"),
+    (b"\x1b[?1016$p", b"\x1b[?1016;2$y"),
     // In-band resizes let an idle window sleep until input arrives.
     (b"\x1b[?2048$p", b"\x1b[?2048;2$y"),
     // Device attributes.
@@ -80,6 +80,163 @@ fn idle_window_waits_for_input() {
     term.close();
 }
 
+#[test]
+fn overdue_frames_wait_for_terminal_progress() {
+    if std::env::var_os(CHILD_ENV).is_some() {
+        show_window(true);
+        return;
+    }
+    let mut term = FakeTerminal::start("overdue_frames_wait_for_terminal_progress");
+    term.ack_frames = false;
+    let before = term.frames;
+    term.run_until(Duration::from_secs(5), |t| t.probe.is_some());
+    let tag = term
+        .probe
+        .take()
+        .expect("the writer checked for lost replies");
+    assert_eq!(term.frames - before, 2, "a timeout must not admit frames");
+
+    // A delayed frame acknowledgement admits one frame. A reply to a probe
+    // sent before that frame cannot acknowledge it.
+    term.pty.write_all(b"\x1b[0n").expect("delayed status");
+    term.run_until(Duration::from_secs(1), |t| t.frames == before + 3);
+    write!(term.pty, "\x1b_Gi={tag};OK\x1b\\").expect("late probe reply");
+    term.run_until(Duration::from_secs(5), |t| t.probe.is_some());
+    let tag = term.probe.take().expect("the writer checked again");
+    assert_eq!(term.frames, before + 3, "the stale reply admitted a frame");
+
+    write!(term.pty, "\x1b_Gi={tag};OK\x1b\\").expect("current probe reply");
+    term.run_until(Duration::from_secs(1), |t| t.frames >= before + 5);
+    assert_eq!(term.frames, before + 5, "lost acknowledgements recovered");
+    term.close();
+}
+
+#[test]
+fn quit_with_a_full_output_queue() {
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let flags = || {
+            let mut attrs = MaybeUninit::uninit();
+            // SAFETY: tcgetattr initializes attrs on success. stdin is the tty.
+            assert_eq!(unsafe { libc::tcgetattr(0, attrs.as_mut_ptr()) }, 0);
+            // SAFETY: tcgetattr succeeded.
+            unsafe { attrs.assume_init() }.c_lflag
+        };
+        let saved = flags();
+        let mut window = Window::builder().max_fps(0).open().expect("open window");
+        window.present().expect("initial frame");
+        fill_noise(&mut window);
+        window.present().expect("noisy frame");
+        window.present().expect("second outstanding frame");
+        // Both credits are in use. An application quit key interrupts present.
+        window.present().expect("out-of-turn frame");
+        assert!(
+            matches!(window.next_event(), Some(Event::Key(k)) if k.key == Key::Char('q')),
+            "quit was dispatched"
+        );
+        drop(window);
+        assert_eq!(flags(), saved, "restored local tty modes");
+        // The test runner would print the result to the already full tty.
+        std::process::exit(0);
+    }
+    let mut term = FakeTerminal::start("quit_with_a_full_output_queue");
+    let start = term.written.len();
+    let chunk = b"\x1b_Ga=f,q=2";
+    term.run_until(Duration::from_secs(5), |t| {
+        t.written[start..].windows(chunk.len()).any(|w| w == chunk)
+    });
+    assert!(
+        term.written[start..]
+            .windows(chunk.len())
+            .any(|w| w == chunk),
+        "large frame started"
+    );
+    // Stop reading in the middle of the upload, including during teardown.
+    term.pty.write_all(b"\x1b").expect("start of quit key");
+    thread::sleep(Duration::from_millis(100));
+    term.pty.write_all(b"[113u").expect("rest of quit key");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Some(status) = term.child.try_wait().expect("child status") {
+            assert!(status.success(), "exit from a stalled frame: {status}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "quit waited for output to drain");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A frame larger than both a kernel tty queue and the library's upload bursts.
+fn fill_noise(window: &mut Window) {
+    let mut noise = 1u32;
+    for p in window.pixels() {
+        noise ^= noise << 13;
+        noise ^= noise >> 17;
+        noise ^= noise << 5;
+        *p = noise & 0xff_ffff;
+    }
+}
+
+#[test]
+fn large_upload_waits_for_the_remote_terminal() {
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let mut window = Window::builder()
+            .continuous(false)
+            .open()
+            .expect("open window");
+        while let Some(event) = window.next_event() {
+            match event {
+                Event::Redraw => window.present().expect("present frame"),
+                Event::Key(_) => {
+                    fill_noise(&mut window);
+                    window.request_redraw();
+                }
+                _ => {}
+            }
+        }
+        return;
+    }
+    let mut term = FakeTerminal::start("large_upload_waits_for_the_remote_terminal");
+    let start = term.written.len();
+    term.held_modes = Some(Vec::new());
+    term.pty.write_all(b"a").expect("request a large frame");
+    // Simulate ssh accepting all writes locally while the remote terminal stalls.
+    term.run_until(Duration::from_secs(5), |t| {
+        t.held_modes.as_ref().is_some_and(|held| held.len() >= 2)
+    });
+    let held = term.held_modes.as_ref().expect("holding mode replies");
+    assert!(held.len() >= 2, "stalled burst was retried");
+    assert_eq!(held[0], held[1], "the retry checks the same burst");
+    let reply = held[0];
+    let sent = term.written.len() - start;
+    assert!(
+        (128 * 1024..144 * 1024).contains(&sent),
+        "sent {sent} bytes without a reply"
+    );
+    assert_eq!(term.frames, 1, "the large frame is still in progress");
+
+    term.pty.write_all(reply).expect("acknowledge a burst");
+    term.run_until(Duration::from_secs(2), |t| {
+        t.written.len() - start >= sent + 64 * 1024
+    });
+    term.pty.write_all(reply).expect("duplicate reply");
+    term.run_until(Duration::from_millis(100), |_| false);
+    let resumed = term.written.len() - start - sent;
+    assert!(
+        (64 * 1024..72 * 1024).contains(&resumed),
+        "sent {resumed} more bytes after one acknowledgement"
+    );
+    let stopping = term.written.len();
+    term.close();
+    assert_eq!(term.frames, 1, "quit discarded the rest of the upload");
+    let end_sync = b"\x1b[?2026l";
+    assert!(
+        term.written[stopping..]
+            .windows(end_sync.len())
+            .any(|w| w == end_sync),
+        "quit ended the interrupted synchronized update"
+    );
+}
+
 /// The child process: shows frames until closed, asking for one on each key
 /// press when not drawing continuously.
 fn show_window(continuous: bool) {
@@ -126,8 +283,10 @@ fn cpu_time() -> Duration {
 struct FakeTerminal {
     child: Child,
     pty: File,
-    /// What the child writes, read by a thread.
-    output: Receiver<Vec<u8>>,
+    ack_frames: bool,
+    held_modes: Option<Vec<&'static [u8]>>,
+    /// A recovery query held back by the test.
+    probe: Option<u32>,
     /// Everything the child wrote so far.
     written: Vec<u8>,
     /// Start of the current escape sequence, even across reads.
@@ -185,20 +344,16 @@ impl FakeTerminal {
         // Closed here too, so that reads of `pty` fail once the child exits.
         drop(tty);
 
-        let mut reader = pty.try_clone().expect("the pty can be cloned");
-        let (sender, output) = mpsc::channel();
-        thread::spawn(move || {
-            let mut buf = vec![0; 65536];
-            while let Ok(n @ 1..) = reader.read(&mut buf) {
-                if sender.send(buf[..n].to_vec()).is_err() {
-                    break;
-                }
-            }
-        });
+        let nonblocking: libc::c_int = 1;
+        // SAFETY: FIONBIO reads one int, and pty is an open descriptor.
+        let ret = unsafe { libc::ioctl(pty.as_raw_fd(), libc::FIONBIO, &raw const nonblocking) };
+        assert_eq!(ret, 0, "could not make the pty nonblocking");
         let mut term = Self {
             child,
             pty,
-            output,
+            ack_frames: true,
+            held_modes: None,
+            probe: None,
             written: Vec::new(),
             escape_start: 0,
             frames: 0,
@@ -216,11 +371,18 @@ impl FakeTerminal {
             if left.is_zero() {
                 return;
             }
-            match self.output.recv_timeout(left) {
-                Ok(bytes) => self.answer(&bytes),
-                Err(RecvTimeoutError::Timeout) => return,
-                // The child has gone: give it a moment to finish exiting.
-                Err(RecvTimeoutError::Disconnected) => thread::sleep(Duration::from_millis(10)),
+            let mut buf = [0; 4096];
+            match self.pty.read(&mut buf) {
+                Ok(n @ 1..) => self.answer(&buf[..n]),
+                // An idle or closed pty has nothing more to answer yet.
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e)
+                    if e.kind() != io::ErrorKind::WouldBlock
+                        && e.raw_os_error() != Some(libc::EIO) =>
+                {
+                    panic!("pty read: {e}")
+                }
+                Ok(0) | Err(_) => thread::sleep(left.min(Duration::from_millis(5))),
             }
         }
     }
@@ -235,7 +397,13 @@ impl FakeTerminal {
             let seq = &self.written[self.escape_start..];
             if let Some(&(request, answer)) = REPLIES.iter().find(|(r, _)| *r == seq) {
                 self.frames += usize::from(request == FRAME_END);
-                self.pty.write_all(answer).expect("the answer is written");
+                if request.ends_with(b"$p")
+                    && let Some(held) = &mut self.held_modes
+                {
+                    held.push(answer);
+                } else if request != FRAME_END || self.ack_frames {
+                    self.pty.write_all(answer).expect("the answer is written");
+                }
             } else if byte == b';'
                 && let Some(header) = seq.strip_circumfix(b"\x1b_G", b";")
             {
@@ -245,7 +413,12 @@ impl FakeTerminal {
                 if !keys.clone().any(|k| k.starts_with("q="))
                     && let Some(id) = keys.find_map(|k| k.strip_prefix("i="))
                 {
-                    write!(self.pty, "\x1b_Gi={id};OK\x1b\\").expect("graphics reply is written");
+                    if header.starts_with(b"a=q,") {
+                        self.probe = Some(id.parse().expect("query id"));
+                    } else {
+                        write!(self.pty, "\x1b_Gi={id};OK\x1b\\")
+                            .expect("graphics reply is written");
+                    }
                 }
             }
         }

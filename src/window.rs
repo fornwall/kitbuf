@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{self, Read as _, Write as _};
+use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -11,21 +11,29 @@ use std::time::{Duration, Instant};
 use crate::input::{Event, Input, Key, KeyEvent, KeyState, MouseEvent, Parser, RawMouse};
 use crate::kitty::{self, Layout, Renderer};
 use crate::overlay::{Dialog, Overlay, Text};
-use crate::sys::{TermSize, Tty};
+use crate::sys::{self, Interest, TermSize, Tty};
 
 /// Frames sent but not yet acknowledged by the terminal before `present` blocks.
 /// Two lets the next frame travel while the terminal handles the last one,
 /// while bounding queued up frames, and so latency, to one.
 const MAX_IN_FLIGHT: usize = 2;
+/// Ask the terminal for progress during large frames as well. Split at the
+/// next escape sequence so a query never interrupts a graphics chunk or text.
+const BURST_BYTES: usize = 64 * 1024;
 /// How long to wait for answers to the startup queries.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
-/// After this long without acknowledgements, assume they were lost.
-const ACK_TIMEOUT: Duration = Duration::from_secs(10);
+/// When frame acknowledgements are overdue, check progress with a tagged query.
+const ACK_TIMEOUT: Duration = Duration::from_secs(2);
+/// Total time allowed for writing the exit sequences and draining their replies.
+const CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
 /// How often to check the terminal size when it does not report resizes.
 const SIZE_POLL: Duration = Duration::from_millis(250);
 /// How long to wait for the rest of an escape sequence before taking the
 /// escape byte as the escape key.
 const ESCAPE_TIMEOUT: Duration = Duration::from_millis(20);
+
+const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
+const SYNC_END: &[u8] = b"\x1b[?2026l";
 
 /// Leaves the terminal as it was found, then requests the device attributes,
 /// which the terminal answers after any replies still on their way.
@@ -197,8 +205,9 @@ struct Term {
     poll_size: bool,
     /// Frames sent but not yet acknowledged by the terminal.
     in_flight: usize,
-    /// When the last frame was sent.
-    sent_at: Instant,
+    /// Tag for recovery queries issued after the most recently submitted frame.
+    frame_id: u32,
+    probe_at: Instant,
     queue: Arc<Mutex<Queue>>,
     writer: Option<JoinHandle<io::Result<()>>>,
 }
@@ -207,6 +216,11 @@ struct Term {
 #[derive(Debug, Default)]
 struct Queue {
     jobs: VecDeque<Job>,
+    closed: bool,
+    /// What close must write to finish an interrupted escape sequence or frame.
+    end_frame: &'static [u8],
+    /// Mode query the writer is waiting for between bursts of a large frame.
+    waiting_for_mode: Option<u32>,
     /// A pixel buffer the writer is done with, or an empty one.
     spare: Vec<u32>,
 }
@@ -222,7 +236,7 @@ enum Job {
         layout: Layout,
         text: Vec<u8>,
     },
-    Close,
+    Probe(u32),
 }
 
 #[derive(Debug)]
@@ -278,7 +292,7 @@ impl Window {
             let timeout = self.redraw_due().map_or(Duration::MAX, |due| {
                 due.saturating_duration_since(Instant::now())
             });
-            self.wait_input(timeout);
+            self.wait_input(timeout).ok()?;
             if self.events.is_empty()
                 && self.open
                 && self.redraw_due().is_some_and(|due| due <= Instant::now())
@@ -384,7 +398,8 @@ impl Window {
     ///
     /// Call it on [`Event::Redraw`]. At other times, it first waits as
     /// [`next_event`](Self::next_event) would for the frame rate limit and
-    /// for the terminal to catch up with earlier frames.
+    /// for the terminal to catch up with earlier frames. If input interrupts
+    /// that wait, the frame is skipped and a fresh redraw is requested.
     ///
     /// # Errors
     ///
@@ -392,6 +407,27 @@ impl Window {
     pub fn present(&mut self) -> io::Result<()> {
         if !self.open {
             return Ok(());
+        }
+        while let Output::Terminal(term) = &self.output {
+            let now = Instant::now();
+            let timeout = if term.has_room() {
+                if now >= self.next_frame {
+                    break;
+                }
+                self.next_frame - now
+            } else {
+                Duration::MAX
+            };
+            if self.events.is_empty() {
+                self.wait_input(timeout)?;
+            }
+            if !self.open || !self.events.is_empty() {
+                if let Output::Terminal(term) = &mut self.output {
+                    term.overlay.discard();
+                }
+                self.redraw = true;
+                return Ok(());
+            }
         }
         match &mut self.output {
             Output::Terminal(term) => {
@@ -401,14 +437,8 @@ impl Window {
                     cols: self.size.cols,
                     rows: self.size.rows,
                 };
-                term.present(
-                    self.next_frame,
-                    &self.pixels,
-                    layout,
-                    &mut self.fps,
-                    self.dialog.as_ref(),
-                )
-                .inspect_err(|_| self.open = false)?;
+                term.present(&self.pixels, layout, &mut self.fps, self.dialog.as_ref())
+                    .inspect_err(|_| self.open = false)?;
             }
             Output::Snapshot { path, frames_left } => {
                 *frames_left = frames_left.saturating_sub(1);
@@ -432,20 +462,22 @@ impl Window {
     }
 
     /// Reads and handles input, waiting up to `timeout` for some to arrive.
-    fn wait_input(&mut self, timeout: Duration) {
+    fn wait_input(&mut self, timeout: Duration) -> io::Result<()> {
         let Output::Terminal(term) = &mut self.output else {
             // Snapshots always want a frame, so the timeout is finite.
             thread::sleep(timeout);
-            return;
+            return Ok(());
         };
-        // A present outside Redraw may already have read the next input.
-        if term.pending.is_empty() && term.wait_input(timeout).is_err() {
-            self.open = false;
+        term.wait_input(timeout)
+            .inspect_err(|_| self.open = false)?;
+        if term.pending.is_empty() {
+            return Ok(());
         }
         let (key_releases, pixel_mouse) = (term.key_releases, term.pixel_mouse);
         for input in std::mem::take(&mut term.pending) {
             self.handle(input, key_releases, pixel_mouse);
         }
+        Ok(())
     }
 
     fn handle(&mut self, input: Input, key_releases: bool, pixel_mouse: bool) {
@@ -588,8 +620,8 @@ fn kitty_before_0_49(reply: &str) -> Option<&str> {
 struct Probe {
     graphics: Vec<String>,
     keyboard: bool,
-    pixel_mouse: bool,
-    resize_reports: bool,
+    pixel_mouse: Option<bool>,
+    resize_reports: Option<bool>,
     /// Cell size in pixels, zero if unknown.
     cell: (u16, u16),
     version: Option<String>,
@@ -607,7 +639,8 @@ impl Term {
             key_releases: false,
             poll_size: false,
             in_flight: 0,
-            sent_at: Instant::now(),
+            frame_id: 0,
+            probe_at: Instant::now(),
             queue: Arc::default(),
             writer: None,
         };
@@ -640,9 +673,9 @@ impl Term {
                 ),
             ));
         }
-        term.pixel_mouse = probe.pixel_mouse;
+        term.pixel_mouse = probe.pixel_mouse.unwrap_or(false);
         term.key_releases = probe.keyboard;
-        term.poll_size = !probe.resize_reports;
+        term.poll_size = !probe.resize_reports.unwrap_or(false);
 
         let mut size = term.tty.size()?;
         if size.width_px == 0 || size.height_px == 0 {
@@ -665,13 +698,15 @@ impl Term {
             "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b]11;rgb:{r:02x}/{g:02x}/{b:02x}\x1b\\\x1b[2J\
              \x1b[?1003h\x1b[?1006h\x1b[?1016h\x1b[?1004h\x1b[?2048h{keyboard}"
         );
-        let mut file = term.tty.file().try_clone()?;
-        file.write_all(setup.as_bytes())?;
+        let file = term.tty.file().try_clone()?;
+        term.tty
+            .write_until(setup.as_bytes(), Instant::now() + QUERY_TIMEOUT)?;
         let queue = Arc::clone(&term.queue);
+        let pace_uploads = probe.pixel_mouse.is_some() && probe.resize_reports.is_some();
         term.writer = Some(
             thread::Builder::new()
                 .name("kitbuf-writer".into())
-                .spawn(move || writer(file, &queue))?,
+                .spawn(move || writer(&file, &queue, pace_uploads))?,
         );
         Ok((term, size))
     }
@@ -682,8 +717,8 @@ impl Term {
         let mut out = Vec::new();
         kitty::probe(&mut out);
         out.extend_from_slice(b"\x1b[?u\x1b[?1016$p\x1b[?2048$p\x1b[16t\x1b[>0q\x1b[c");
-        self.tty.file().write_all(&out)?;
         let deadline = Instant::now() + QUERY_TIMEOUT;
+        self.tty.write_until(&out, deadline)?;
         let mut probe = Probe::default();
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -702,10 +737,10 @@ impl Term {
                     } => probe.graphics.push(message),
                     Input::KeyboardFlags => probe.keyboard = true,
                     Input::Mode { mode: 1016, status } => {
-                        probe.pixel_mouse = matches!(status, 1 | 2);
+                        probe.pixel_mouse = Some(matches!(status, 1 | 2));
                     }
                     Input::Mode { mode: 2048, status } => {
-                        probe.resize_reports = matches!(status, 1 | 2);
+                        probe.resize_reports = Some(matches!(status, 1 | 2));
                     }
                     Input::CellSize { width, height } => probe.cell = (width, height),
                     Input::Version(version) => probe.version = Some(version),
@@ -717,28 +752,12 @@ impl Term {
     }
 
     /// Reads and parses input, waiting up to `timeout` for some to arrive.
-    fn read(&mut self, mut timeout: Duration) -> io::Result<()> {
+    fn read(&mut self, timeout: Duration) -> io::Result<()> {
         let mut buf = [0; 16384];
-        let start = self.pending.len();
-        while self.tty.wait_readable(timeout)? {
-            let n = self.tty.file().read(&mut buf)?;
-            if n == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "the terminal went away",
-                ));
-            }
+        let n = self.tty.read(&mut buf, timeout)?;
+        if n > 0 {
             self.parser.push(&buf[..n], &mut self.pending);
-            timeout = Duration::ZERO;
-            if n < buf.len() {
-                break;
-            }
         }
-        let acks = self
-            .pending
-            .extract_if(start.., |i| matches!(i, Input::StatusOk))
-            .count();
-        self.in_flight = self.in_flight.saturating_sub(acks);
         Ok(())
     }
 
@@ -751,60 +770,56 @@ impl Term {
     /// Reads and parses input, waiting up to `timeout` for some to arrive.
     fn wait_input(&mut self, mut timeout: Duration) -> io::Result<()> {
         if !self.has_room() {
-            let left = (self.sent_at + ACK_TIMEOUT).saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                // Somehow the acknowledgements got lost: carry on regardless.
-                self.in_flight = 0;
-                return Ok(());
+            let now = Instant::now();
+            if now >= self.probe_at {
+                // A slow frame may still be in the writer. Never queue more
+                // frames on timeout, or stack probes behind a blocked write.
+                self.send(Job::Probe(self.frame_id))?;
+                self.probe_at = now + ACK_TIMEOUT;
             }
-            timeout = timeout.min(left);
+            timeout = timeout.min(self.probe_at - now);
         }
         if self.poll_size {
             timeout = timeout.min(SIZE_POLL);
         }
         self.read(timeout)?;
-        if self.parser.has_pending() {
-            // Possibly a lone escape key press: give the rest a moment to arrive.
+        if !self.key_releases && self.parser.has_pending() {
+            // In legacy mode a lone ESC may be a key. With the kitty keyboard
+            // protocol even the Escape key has an unambiguous CSI encoding.
             self.read(ESCAPE_TIMEOUT)?;
             self.parser.flush_escape(&mut self.pending);
         }
+        self.pending.retain(|input| {
+            match input {
+                Input::StatusOk => self.in_flight = self.in_flight.saturating_sub(1),
+                Input::Mode { mode, .. } => {
+                    let mut queue = lock_queue(&self.queue);
+                    if queue.waiting_for_mode == Some(*mode) {
+                        queue.waiting_for_mode = None;
+                        drop(queue);
+                        if let Some(writer) = &self.writer {
+                            writer.thread().unpark();
+                        }
+                    }
+                }
+                Input::Graphics { id, .. } if *id == self.frame_id => self.in_flight = 0,
+                _ => return true,
+            }
+            false
+        });
         if self.poll_size {
             self.pending.push(Input::Resize(self.tty.size()?));
         }
         Ok(())
     }
 
-    /// Waits until another frame may be sent: when the terminal has room for
-    /// it and `deadline` has passed. Returns early on ctrl+c, so that closing
-    /// stays responsive.
-    fn wait_ready(&mut self, deadline: Instant) -> io::Result<()> {
-        loop {
-            let quit = self
-                .pending
-                .iter()
-                .any(|i| matches!(i, Input::Key(k) if is_quit(k)));
-            let now = Instant::now();
-            if quit || self.has_room() && now >= deadline {
-                return Ok(());
-            }
-            let timeout = if self.has_room() {
-                deadline - now
-            } else {
-                Duration::MAX
-            };
-            self.wait_input(timeout)?;
-        }
-    }
-
     fn present(
         &mut self,
-        deadline: Instant,
         canvas: &[u32],
         layout: Layout,
         fps: &mut Fps,
         dialog: Option<&Dialog>,
     ) -> io::Result<()> {
-        self.wait_ready(deadline)?;
         fps.tick();
         if fps.show {
             let label = format!("{} fps", fps.value.round() as u32);
@@ -828,7 +843,8 @@ impl Term {
             text,
         })?;
         self.in_flight += 1;
-        self.sent_at = Instant::now();
+        self.frame_id = self.frame_id.wrapping_add(1).max(1);
+        self.probe_at = Instant::now() + ACK_TIMEOUT;
         Ok(())
     }
 
@@ -837,7 +853,12 @@ impl Term {
         if let Some(writer) = &self.writer
             && !writer.is_finished()
         {
-            lock_queue(&self.queue).jobs.push_back(job);
+            let mut queue = lock_queue(&self.queue);
+            if matches!(job, Job::Probe(_)) && !queue.jobs.is_empty() {
+                return Ok(());
+            }
+            queue.jobs.push_back(job);
+            drop(queue);
             writer.thread().unpark();
             return Ok(());
         }
@@ -850,20 +871,24 @@ impl Term {
         }
     }
 
-    /// Stops the writer, which deletes the image, and restores the terminal.
-    /// Then waits briefly for the device attributes reply, which comes after
-    /// any other replies still on their way, so that they do not end up in
-    /// the shell.
+    /// Takes over the tty from the writer, even in the middle of a frame.
     fn close(&mut self) {
-        if self.send(Job::Close).is_ok()
-            && let Some(writer) = self.writer.take()
-        {
-            writer.join().ok();
+        let mut out = {
+            let mut queue = lock_queue(&self.queue);
+            queue.closed = true;
+            queue.jobs.clear();
+            queue.end_frame.to_vec()
+        };
+        if let Some(writer) = &self.writer {
+            writer.thread().unpark();
         }
-        if self.tty.file().write_all(TEARDOWN).is_err() {
+        // A delete command also cancels a chunked upload.
+        kitty::delete_canvas(&mut out);
+        out.extend_from_slice(TEARDOWN);
+        let deadline = Instant::now() + CLOSE_TIMEOUT;
+        if self.tty.write_until(&out, deadline).is_err() {
             return;
         }
-        let deadline = Instant::now() + QUERY_TIMEOUT;
         while !self
             .pending
             .iter()
@@ -878,11 +903,18 @@ impl Term {
 }
 
 /// The writer thread: encodes frames and writes everything to the terminal.
-fn writer(mut file: File, queue: &Mutex<Queue>) -> io::Result<()> {
+fn writer(file: &File, queue: &Mutex<Queue>, pace_uploads: bool) -> io::Result<()> {
+    let mut checkpoints: [(u32, &[u8]); 2] = [(1016, b"\x1b[?1016$p"), (2048, b"\x1b[?2048$p")];
     let mut renderer = Renderer::new();
     let mut out = Vec::new();
     loop {
-        let job = lock_queue(queue).jobs.pop_front();
+        let job = {
+            let mut queue = lock_queue(queue);
+            if queue.closed {
+                return Ok(());
+            }
+            queue.jobs.pop_front()
+        };
         let Some(job) = job else {
             // An unpark before this call leaves a token, so a new job cannot be missed.
             thread::park();
@@ -895,21 +927,73 @@ fn writer(mut file: File, queue: &Mutex<Queue>) -> io::Result<()> {
                 layout,
                 text,
             } => {
-                out.extend_from_slice(b"\x1b[?2026h");
+                out.extend_from_slice(SYNC_BEGIN);
                 let old = renderer.frame(pixels, layout, &mut out);
                 lock_queue(queue).spare = old;
-                out.extend_from_slice(&text);
-                // Synchronized update end, then a status request whose answer
-                // tells that the terminal has processed the frame.
-                out.extend_from_slice(b"\x1b[?2026l\x1b[5n");
-                file.write_all(&out)?;
+                if out.len() == SYNC_BEGIN.len() && text.is_empty() {
+                    out.clear();
+                } else {
+                    out.extend_from_slice(&text);
+                    out.extend_from_slice(SYNC_END);
+                }
+                out.extend_from_slice(b"\x1b[5n");
             }
-            Job::Close => {
-                renderer.delete_image(&mut out);
-                return file.write_all(&out);
+            Job::Probe(id) => kitty::query(&mut out, id),
+        }
+        let mut bytes = out.as_slice();
+        while pace_uploads
+            && let Some(boundary) = bytes
+                .get(BURST_BYTES..)
+                .and_then(|tail| tail.windows(2).position(|w| w[0] == 0x1b && w[1] != b'\\'))
+        {
+            let (burst, rest) = bytes.split_at(BURST_BYTES + boundary);
+            write_bytes(file, queue, burst, SYNC_END)?;
+            bytes = rest;
+
+            // One burst can travel while the previous query makes its round trip.
+            // Alternate modes so a delayed retry cannot release a later burst.
+            while lock_queue(queue).waiting_for_mode.is_some() {
+                thread::park_timeout(ACK_TIMEOUT);
+                if lock_queue(queue).waiting_for_mode.is_some() {
+                    write_bytes(file, queue, checkpoints[1].1, SYNC_END)?;
+                }
             }
+            let (mode, query) = checkpoints[0];
+            checkpoints.swap(0, 1);
+            lock_queue(queue).waiting_for_mode = Some(mode);
+            write_bytes(file, queue, query, SYNC_END)?;
+        }
+        write_bytes(file, queue, bytes, b"")?;
+    }
+}
+
+fn write_bytes(
+    file: &File,
+    queue: &Mutex<Queue>,
+    mut bytes: &[u8],
+    end_frame: &'static [u8],
+) -> io::Result<()> {
+    while !bytes.is_empty() {
+        // Close can take ownership between any two nonblocking writes.
+        let mut state = lock_queue(queue);
+        if state.closed {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let advanced = sys::write_some(file, &mut bytes)?;
+        if advanced {
+            // A short write may stop inside an APC. Terminate it before cleanup.
+            state.end_frame = if bytes.is_empty() {
+                end_frame
+            } else {
+                b"\x1b\\\x1b[?2026l"
+            };
+        }
+        drop(state);
+        if !advanced {
+            sys::wait(file, Interest::Write, Duration::from_millis(250))?;
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

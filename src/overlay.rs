@@ -169,6 +169,11 @@ impl Overlay {
         self.prev = vec![EMPTY; len];
     }
 
+    /// Discards text for a skipped frame, preserving the on-screen reference.
+    pub(crate) fn discard(&mut self) {
+        self.cur.fill(EMPTY);
+    }
+
     /// Forgets what is on screen, for after it was cleared.
     pub(crate) fn forget_screen(&mut self) {
         self.prev.fill(EMPTY);
@@ -225,7 +230,7 @@ impl Overlay {
             out.extend_from_slice(b"\x1b[0m");
         }
         std::mem::swap(&mut self.cur, &mut self.prev);
-        self.cur.fill(EMPTY);
+        self.discard();
         out
     }
 }

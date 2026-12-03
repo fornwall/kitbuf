@@ -1,10 +1,11 @@
 //! Minimal unix terminal plumbing: raw mode, window size and polling.
 
 use std::fs::File;
-use std::io;
+use std::io::{self, Read as _, Write as _};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, RawFd};
-use std::time::Duration;
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::time::{Duration, Instant};
 
 fn check(ret: libc::c_int) -> io::Result<()> {
     (ret >= 0).ok_or_else(io::Error::last_os_error)
@@ -61,6 +62,7 @@ impl Tty {
         let file = File::options()
             .read(true)
             .write(true)
+            .custom_flags(libc::O_NONBLOCK)
             .open("/dev/tty")
             .map_err(|e| io::Error::new(e.kind(), format!("kitbuf needs a terminal: {e}")))?;
         let fd = file.as_raw_fd();
@@ -98,53 +100,29 @@ impl Tty {
         })
     }
 
-    /// Waits until input is available, returning false on timeout or a signal.
-    pub(crate) fn wait_readable(&self, timeout: Duration) -> io::Result<bool> {
-        match self.wait(timeout) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(false),
+    /// Reads one batch, returning zero on timeout or a signal.
+    pub(crate) fn read(&self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        if !wait(&self.file, Interest::Read, timeout)? {
+            return Ok(0);
+        }
+        match (&self.file).read(buf) {
+            Ok(0) => Err(io::ErrorKind::UnexpectedEof.into()),
+            Err(e) if retry_io(&e) => Ok(0),
             result => result,
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
-    fn wait(&self, timeout: Duration) -> io::Result<bool> {
-        let mut fds = libc::pollfd {
-            fd: self.fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let ms = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
-        // SAFETY: `fds` is a single valid pollfd.
-        let ret = unsafe { libc::poll(&raw mut fds, 1, ms) };
-        check(ret)?;
-        Ok(ret > 0)
-    }
-
-    /// Waits with `select`, as `poll` on macOS does not support devices such
-    /// as the terminal: it reports them as always readable.
-    #[cfg(target_os = "macos")]
-    fn wait(&self, timeout: Duration) -> io::Result<bool> {
-        let fd = self.fd();
-        if fd as usize >= libc::FD_SETSIZE {
-            return Err(io::Error::other(format!(
-                "the terminal's file descriptor ({fd}) is too large for select"
-            )));
+    pub(crate) fn write_until(&self, mut bytes: &[u8], deadline: Instant) -> io::Result<()> {
+        while !bytes.is_empty() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            if !write_some(&self.file, &mut bytes)? {
+                wait(&self.file, Interest::Write, left)?;
+            }
         }
-        // SAFETY: all zeros is a valid, empty fd_set.
-        let mut set: libc::fd_set = unsafe { std::mem::zeroed() };
-        // SAFETY: `fd` is within the set, as checked above.
-        unsafe { libc::FD_SET(fd, &raw mut set) };
-        // Long timeouts are invalid for select, and callers wait again anyway.
-        let micros = timeout.min(Duration::from_hours(24)).as_micros();
-        let mut tv = libc::timeval {
-            tv_sec: (micros / 1_000_000) as libc::time_t,
-            tv_usec: (micros % 1_000_000) as libc::suseconds_t,
-        };
-        let null = std::ptr::null_mut();
-        // SAFETY: the set and the timeval are valid for the call.
-        let ret = unsafe { libc::select(fd + 1, &raw mut set, null, null, &raw mut tv) };
-        check(ret)?;
-        Ok(ret > 0)
+        Ok(())
     }
 
     fn fd(&self) -> RawFd {
@@ -152,11 +130,95 @@ impl Tty {
     }
 }
 
+fn retry_io(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+    )
+}
+
+/// Advances the slice by one nonblocking write. False means to wait for room.
+pub(crate) fn write_some(mut file: &File, bytes: &mut &[u8]) -> io::Result<bool> {
+    match file.write(bytes) {
+        Ok(0) => Err(io::ErrorKind::WriteZero.into()),
+        Ok(n) => {
+            *bytes = &bytes[n..];
+            Ok(true)
+        }
+        Err(e) if retry_io(&e) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Interest {
+    Read,
+    Write,
+}
+
+/// A signal wakes the caller so it can check its deadline again.
+pub(crate) fn wait(file: &File, interest: Interest, timeout: Duration) -> io::Result<bool> {
+    match wait_fd(file.as_raw_fd(), interest, timeout) {
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(false),
+        result => result,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn wait_fd(fd: RawFd, interest: Interest, timeout: Duration) -> io::Result<bool> {
+    let mut fds = libc::pollfd {
+        fd,
+        events: match interest {
+            Interest::Read => libc::POLLIN,
+            Interest::Write => libc::POLLOUT,
+        },
+        revents: 0,
+    };
+    let ms = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+    // SAFETY: `fds` is a single valid pollfd.
+    let ret = unsafe { libc::poll(&raw mut fds, 1, ms) };
+    check(ret)?;
+    Ok(ret > 0)
+}
+
+/// Waits with `select`, as `poll` on macOS does not support devices such
+/// as the terminal: it reports them as always readable.
+#[cfg(target_os = "macos")]
+fn wait_fd(fd: RawFd, interest: Interest, timeout: Duration) -> io::Result<bool> {
+    if fd as usize >= libc::FD_SETSIZE {
+        return Err(io::Error::other(format!(
+            "the terminal's file descriptor ({fd}) is too large for select"
+        )));
+    }
+    // SAFETY: all zeros is a valid, empty fd_set.
+    let mut set: libc::fd_set = unsafe { std::mem::zeroed() };
+    // SAFETY: `fd` is within the set, as checked above.
+    unsafe { libc::FD_SET(fd, &raw mut set) };
+    // Long timeouts are invalid for select, and callers wait again anyway.
+    let micros = timeout.min(Duration::from_hours(24)).as_micros();
+    let mut tv = libc::timeval {
+        tv_sec: (micros / 1_000_000) as libc::time_t,
+        tv_usec: (micros % 1_000_000) as libc::suseconds_t,
+    };
+    let null = std::ptr::null_mut();
+    let (read, write) = match interest {
+        Interest::Read => (&raw mut set, null),
+        Interest::Write => (null, &raw mut set),
+    };
+    // SAFETY: the set and the timeval are valid for the call.
+    let ret = unsafe { libc::select(fd + 1, read, write, null, &raw mut tv) };
+    check(ret)?;
+    Ok(ret > 0)
+}
+
 impl Drop for Tty {
     /// Restores the original terminal mode, discarding unread input.
     fn drop(&mut self) {
+        // TCSAFLUSH would first wait for output to drain on a stalled link.
+        // SAFETY: the tty is open and `saved` holds its original termios.
+        unsafe { libc::tcflush(self.fd(), libc::TCIFLUSH) };
         // SAFETY: `saved` holds the termios read in `open`.
-        unsafe { libc::tcsetattr(self.fd(), libc::TCSAFLUSH, &raw const self.saved) };
+        unsafe { libc::tcsetattr(self.fd(), libc::TCSANOW, &raw const self.saved) };
     }
 }
 

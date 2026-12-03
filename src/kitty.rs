@@ -12,8 +12,8 @@ use miniz_oxide::deflate::compress_to_vec_zlib;
 
 /// Image id used when probing for protocol support.
 pub(crate) const PROBE_ID: u32 = 0x6b62_fffe;
-/// First image id used for the canvas.
-const FIRST_ID: u32 = 0x6b62_0001;
+/// Image id used for the canvas, including while a frame is only partly written.
+const CANVAS_ID: u32 = 0x6b62_0001;
 /// zlib level: frames are optimized for size, since bandwidth is what limits
 /// the frame rate over ssh, and encoding happens in parallel.
 const ZLIB_LEVEL: u8 = 6;
@@ -85,6 +85,15 @@ pub(crate) fn probe(out: &mut Vec<u8>) {
     delete(out, PROBE_ID);
 }
 
+/// A tagged reply confirms that the terminal reached this point in the stream.
+pub(crate) fn query(out: &mut Vec<u8>, id: u32) {
+    write!(out, "\x1b_Ga=q,i={id},f=24,s=1,v=1;AAAA\x1b\\").ok();
+}
+
+pub(crate) fn delete_canvas(out: &mut Vec<u8>) {
+    delete(out, CANVAS_ID);
+}
+
 /// Appends the command deleting an image and freeing its data.
 fn delete(out: &mut Vec<u8>, id: u32) {
     write!(out, "\x1b_Ga=d,d=I,i={id},q=2,m=0;\x1b\\").ok();
@@ -93,8 +102,7 @@ fn delete(out: &mut Vec<u8>, id: u32) {
 /// Keeps track of the image on screen and turns frames into commands.
 #[derive(Debug)]
 pub(crate) struct Renderer {
-    image: Option<(u32, Layout)>,
-    next_id: u32,
+    layout: Option<Layout>,
     /// The last frame sent, used to find what changed.
     prev: Vec<u32>,
     threads: usize,
@@ -106,18 +114,11 @@ pub(crate) struct Renderer {
 impl Renderer {
     pub(crate) fn new() -> Self {
         Self {
-            image: None,
-            next_id: FIRST_ID,
+            layout: None,
             prev: Vec::new(),
             threads: crate::sys::cpus(),
             filters: [UP; MAX_BANDS],
             frames: 0,
-        }
-    }
-
-    pub(crate) fn delete_image(&self, out: &mut Vec<u8>) {
-        if let Some((id, _)) = self.image {
-            delete(out, id);
         }
     }
 
@@ -135,27 +136,23 @@ impl Renderer {
             cols,
             rows,
         } = layout;
-        let id = match self.image {
-            Some((id, l)) if l == layout => id,
-            _ => {
-                // A new blank image placed over the whole screen, below the text.
-                let id = self.next_id;
-                self.next_id = if id == PROBE_ID - 1 { FIRST_ID } else { id + 1 };
-                self.prev.clear();
-                self.prev.resize(pixels.len(), 0);
-                let blank = png(&self.prev, width, Rect::full(width, height), NONE);
-                out.extend_from_slice(b"\x1b[2J\x1b[H");
-                write!(
-                    out,
-                    "\x1b_Ga=T,i={id},p=1,f=100,c={cols},r={rows},C=1,z={Z_INDEX},q=2"
-                )
-                .ok();
-                payload(out, b"\x1b_Gq=2", &blank);
-                self.delete_image(out);
-                self.image = Some((id, layout));
-                id
+        if self.layout != Some(layout) {
+            // Replace the canvas inside the synchronized update.
+            if self.layout.is_some() {
+                delete_canvas(out);
             }
-        };
+            self.layout = Some(layout);
+            self.prev.clear();
+            self.prev.resize(pixels.len(), 0);
+            let blank = png(&self.prev, width, Rect::full(width, height), NONE);
+            out.extend_from_slice(b"\x1b[2J\x1b[H");
+            write!(
+                out,
+                "\x1b_Ga=T,i={CANVAS_ID},p=1,f=100,c={cols},r={rows},C=1,z={Z_INDEX},q=2"
+            )
+            .ok();
+            payload(out, b"\x1b_Gq=2", &blank);
+        }
 
         let bands = (height / MIN_BAND_HEIGHT).clamp(1, self.threads.min(MAX_BANDS));
         let band_height = height.div_ceil(bands);
@@ -196,7 +193,7 @@ impl Renderer {
         for (rect, _, data) in dirty {
             write!(
                 out,
-                "\x1b_Ga=f,i={id},r=1,x={},y={},f=100,X=1,q=2",
+                "\x1b_Ga=f,i={CANVAS_ID},r=1,x={},y={},f=100,X=1,q=2",
                 rect.x, rect.y
             )
             .ok();

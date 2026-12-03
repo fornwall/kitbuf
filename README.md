@@ -71,19 +71,22 @@ PNG after `KITBUF_SNAPSHOT_FRAMES` frames (default 60) at `KITBUF_SNAPSHOT_SIZE`
   the cell size and the terminal version.
 - **Frames:** the canvas is one image. Changed regions are PNG-encoded in
   parallel per horizontal band and sent as in-place frame edits (`a=f`) inside
-  synchronized output (mode 2026). Unchanged frames send nothing. Regions with
-  at most 256 colors are sent as indices into a sorted palette, packed into 1,
-  2, 4 or 8 bits per pixel, which can halve their size. zlib level 6 favors
-  size over speed, since bandwidth limits frame rates over ssh. The protocol
-  sends images as base64, which `ssh -C` mostly compresses away: it cuts the
-  bytes sent by 25-30%.
-- **Flow control:** each frame ends with a device status request.
-  `Event::Redraw` waits until fewer than two frames are unanswered and all
-  input is handled, so a slow link lowers the frame rate instead of adding
-  latency.
+  synchronized output (mode 2026). Unchanged frames send no image data.
+  Regions with at most 256 colors are sent as indices into a sorted palette,
+  packed into 1, 2, 4 or 8 bits per pixel, which can halve their size. zlib
+  level 6 favors size over speed, since bandwidth limits frame rates over ssh.
+  The protocol sends images as base64, which `ssh -C` mostly compresses away:
+  it cuts the bytes sent by 25-30%.
+- **Flow control:** input takes priority over redraws. At most two frames await
+  a terminal reply. If replies go missing, a small query checks which frames
+  reached the terminal. On terminals that answer both mode queries at startup,
+  large uploads also check progress at graphics chunk or text command boundaries
+  about every 64 KiB. One more burst can travel while the reply comes back.
 - **Text:** terminal cells, diffed against the previous frame.
-- **Exit:** deletes the image, restores changed modes and waits for pending
-  replies. Panics are not handled: with `panic = "abort"`, run `reset`.
+- **Exit:** discards queued frames, cancels an active upload and restores local
+  tty settings. Deleting the image, leaving the alternate screen and draining
+  replies share a 500 ms deadline. A stalled connection can delay or prevent
+  visible cleanup. With `panic = "abort"`, run `reset` after a panic.
 
 Dependencies: `libc` and `miniz_oxide`.
 
