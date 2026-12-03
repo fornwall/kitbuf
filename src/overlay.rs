@@ -252,10 +252,9 @@ pub(crate) struct Dialog {
 struct DialogLayout {
     col: i32,
     row: i32,
-    /// Row of the buttons, with `ok` and `cancel` their columns.
-    buttons: i32,
-    ok: i32,
-    cancel: i32,
+    button_row: i32,
+    /// Each button's column, label and answer.
+    buttons: [(i32, &'static str, bool); 2],
 }
 
 const OK: &str = "   OK   ";
@@ -278,17 +277,15 @@ impl Dialog {
     }
 
     fn layout(&self, cols: u16, rows: u16) -> DialogLayout {
-        let width = self.width;
-        let height = self.height;
-        let col = (i32::from(cols) - width) / 2;
-        let row = (i32::from(rows) - height) / 2;
-        let cancel = col + width - 3 - CANCEL.len() as i32;
+        let col = (i32::from(cols) - self.width) / 2;
+        let row = (i32::from(rows) - self.height) / 2;
+        let cancel = col + self.width - 3 - CANCEL.len() as i32;
+        let ok = cancel - 2 - OK.len() as i32;
         DialogLayout {
             col,
             row,
-            buttons: row + height - 3,
-            ok: cancel - 2 - OK.len() as i32,
-            cancel,
+            button_row: row + self.height - 3,
+            buttons: [(ok, OK, true), (cancel, CANCEL, false)],
         }
     }
 
@@ -325,11 +322,13 @@ impl Dialog {
         }
         let focused = Style::colors(DIALOG_BG, DIALOG_BORDER, BOLD);
         let normal = Style::colors(DIALOG_FG, BUTTON_BG, 0);
-        for (col, label, focus) in [
-            (l.ok, OK, self.ok_focused),
-            (l.cancel, CANCEL, !self.ok_focused),
-        ] {
-            overlay.put_str(col, l.buttons, label, if focus { focused } else { normal });
+        for (col, label, ok) in l.buttons {
+            let style = if ok == self.ok_focused {
+                focused
+            } else {
+                normal
+            };
+            overlay.put_str(col, l.button_row, label, style);
         }
     }
 
@@ -356,18 +355,15 @@ impl Dialog {
     /// Handles a mouse event, returning the choice if the dialog is done.
     pub(crate) fn mouse(&mut self, event: &MouseEvent, cols: u16, rows: u16) -> Option<bool> {
         let l = self.layout(cols, rows);
-        let (col, row) = (event.col, event.row);
-        let hit = |start: i32, label: &str| {
-            row == l.buttons && (start..start + label.len() as i32).contains(&col)
-        };
-        self.ok_focused = if hit(l.ok, OK) {
-            true
-        } else if hit(l.cancel, CANCEL) {
-            false
-        } else {
+        if event.row != l.button_row {
             return None;
-        };
-        (event.kind == MouseKind::Press(Button::Left)).then_some(self.ok_focused)
+        }
+        let (_, _, ok) = l
+            .buttons
+            .into_iter()
+            .find(|&(col, label, _)| (col..col + label.len() as i32).contains(&event.col))?;
+        self.ok_focused = ok;
+        (event.kind == MouseKind::Press(Button::Left)).then_some(ok)
     }
 }
 
@@ -435,5 +431,33 @@ mod tests {
             "tab moved focus to cancel"
         );
         assert_eq!(dialog.key(&press(Key::Char('y'))), Some(true));
+    }
+
+    #[test]
+    fn dialog_mouse_hits_only_button_cells() {
+        let mut dialog = Dialog::new("Quit?");
+        let click = MouseKind::Press(Button::Left);
+        let mut mouse = |col, row, kind| {
+            let event = MouseEvent {
+                x: 0.0,
+                y: 0.0,
+                col,
+                row,
+                kind,
+                mods: crate::Mods::default(),
+            };
+            dialog.mouse(&event, 24, 7)
+        };
+        assert_eq!(mouse(3, 4, click), Some(true), "first cell of OK");
+        assert_eq!(mouse(11, 4, click), None, "gap between buttons");
+        assert_eq!(mouse(20, 3, click), None, "above Cancel");
+        assert_eq!(mouse(13, 4, click), Some(false), "first cell of Cancel");
+        assert_eq!(mouse(10, 4, click), Some(true), "last cell of OK");
+        assert_eq!(
+            mouse(20, 4, MouseKind::Move),
+            None,
+            "hover only moves focus"
+        );
+        assert!(!dialog.ok_focused, "last cell of Cancel has focus");
     }
 }
