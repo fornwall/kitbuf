@@ -30,6 +30,9 @@ pub enum Event {
         /// Whether OK (rather than Cancel) was chosen.
         ok: bool,
     },
+    /// A [`Waker`](crate::Waker) woke the window. It comes as soon as input
+    /// would, also while drawing continuously, and asks for no frame.
+    Wake,
 }
 
 /// A keyboard event.

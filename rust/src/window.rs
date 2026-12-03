@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crate::input::{Event, Input, Key, KeyEvent, KeyState, MouseEvent, Parser, RawMouse};
 use crate::kitty::{self, Layout, Renderer};
 use crate::overlay::{Dialog, Overlay, Text};
-use crate::sys::{self, Interest, TermSize, Tty};
+use crate::sys::{self, Interest, TermSize, Tty, Wake};
 
 /// Frames sent but not yet acknowledged by the terminal before `present` blocks.
 /// Two lets the next frame travel while the terminal handles the last one,
@@ -101,6 +101,8 @@ impl Builder {
     /// Fails if there is no terminal, or if it does not support the kitty
     /// graphics protocol with animation (Ghostty 1.4+ and kitty 0.49+ do).
     pub fn open(self) -> io::Result<Window> {
+        // Made before the terminal is set up, which only a window restores.
+        let wake = Arc::new(Wake::new()?);
         let (output, size) = if let Some(path) = std::env::var_os("KITBUF_SNAPSHOT") {
             let env = |name| std::env::var(name).ok();
             let (w, h) = env("KITBUF_SNAPSHOT_SIZE")
@@ -132,6 +134,7 @@ impl Builder {
         let now = Instant::now();
         Ok(Window {
             output,
+            wake,
             open: true,
             scale: self.scale,
             size,
@@ -167,6 +170,8 @@ impl Builder {
 #[derive(Debug)]
 pub struct Window {
     output: Output,
+    /// Ends waits for input when a [`Waker`] wakes the window.
+    wake: Arc<Wake>,
     /// False once closed by ctrl+c or a failing terminal.
     open: bool,
     scale: u32,
@@ -189,6 +194,29 @@ pub struct Window {
     /// When the next frame may be sent.
     next_frame: Instant,
     fps: Fps,
+}
+
+/// Wakes a [`Window`] from another thread or from a signal handler.
+///
+/// [`Window::waker`] makes one, and its clones wake the same window. To pass
+/// data to the window's thread, send it over a channel of your own before
+/// the [`wake`](Self::wake), and drain the channel on [`Event::Wake`].
+#[derive(Debug, Clone)]
+pub struct Waker(Arc<Wake>);
+
+impl Waker {
+    /// Makes [`next_event`](Window::next_event) return [`Event::Wake`] as
+    /// soon as it would return input: neither the frame rate limit nor a
+    /// slow terminal holds it back. Several wakes before the window sees them
+    /// arrive as one. Once the window is dropped, this does nothing.
+    ///
+    /// It is async-signal-safe, so a signal handler may call it, for example
+    /// one registered with `signal_hook::low_level::register`. Unlike a flag
+    /// the program checks between events, a wake that comes just before the
+    /// window starts to wait still ends that wait.
+    pub fn wake(&self) {
+        self.0.wake();
+    }
 }
 
 /// The live terminal connection.
@@ -289,6 +317,7 @@ impl Window {
     ///
     /// Use it to respond to signals, for example by checking a flag set by a
     /// signal handler, such as one from `signal-hook`, before waiting again.
+    /// Or let the handler call [`Waker::wake`], and use `next_event`.
     ///
     /// # Errors
     ///
@@ -320,6 +349,13 @@ impl Window {
     /// [continuously](Self::set_continuous).
     pub const fn request_redraw(&mut self) {
         self.redraw = true;
+    }
+
+    /// A [`Waker`], with which other threads and signal handlers make
+    /// [`next_event`](Self::next_event) return [`Event::Wake`].
+    #[must_use]
+    pub fn waker(&self) -> Waker {
+        Waker(Arc::clone(&self.wake))
     }
 
     /// Whether every frame is drawn (the default), or only those asked for.
@@ -411,8 +447,9 @@ impl Window {
     ///
     /// Call it on [`Event::Redraw`]. At other times, it first waits as
     /// [`next_event`](Self::next_event) would for the frame rate limit and
-    /// for the terminal to catch up with earlier frames. If input interrupts
-    /// that wait, the frame is skipped and a fresh redraw is requested.
+    /// for the terminal to catch up with earlier frames. If input or a wake
+    /// interrupts that wait, the frame is skipped and a fresh redraw is
+    /// requested.
     /// Signals do not end the wait. See [`try_present`](Self::try_present).
     ///
     /// # Errors
@@ -489,23 +526,29 @@ impl Window {
         ready.then_some(self.next_frame)
     }
 
-    /// Reads and handles input, waiting up to `timeout` for some to arrive.
+    /// Reads and handles input, waiting up to `timeout` for some to arrive
+    /// or for a wake.
     fn wait_input(&mut self, timeout: Duration) -> io::Result<()> {
-        let Output::Terminal(term) = &mut self.output else {
+        let woken = match &mut self.output {
+            Output::Terminal(term) if term.pending.is_empty() => {
+                term.wait_input(timeout, &self.wake).inspect_err(|e| {
+                    if e.kind() != io::ErrorKind::Interrupted {
+                        self.open = false;
+                    }
+                })?
+            }
+            Output::Terminal(_) => false,
             // Snapshots always want a frame, so the timeout is finite.
-            thread::sleep(timeout);
-            return Ok(());
+            Output::Snapshot { .. } => self.wake.wait(timeout)?,
         };
-        if term.pending.is_empty() {
-            term.wait_input(timeout).inspect_err(|e| {
-                if e.kind() != io::ErrorKind::Interrupted {
-                    self.open = false;
-                }
-            })?;
+        if woken {
+            self.events.push_back(Event::Wake);
         }
         // Dispatch one input at a time so the application can respond to it
         // (for example, open a dialog) before the next input in the same read.
-        if let Some(input) = term.pending.pop_front() {
+        if let Output::Terminal(term) = &mut self.output
+            && let Some(input) = term.pending.pop_front()
+        {
             let (key_releases, pixel_mouse) = (term.key_releases, term.pixel_mouse);
             self.handle(input, key_releases, pixel_mouse);
         }
@@ -803,21 +846,23 @@ impl Term {
         }
     }
 
-    /// Reads and parses input, waiting up to `timeout` for some to arrive.
-    /// A signal interrupts the wait with [`io::ErrorKind::Interrupted`].
-    fn read(&mut self, timeout: Duration) -> io::Result<()> {
+    /// Reads and parses input, waiting up to `timeout` for some to arrive
+    /// or, if given, for `wake`, and tells whether it was woken. A signal
+    /// interrupts the wait with [`io::ErrorKind::Interrupted`].
+    fn read(&mut self, timeout: Duration, wake: Option<&Wake>) -> io::Result<bool> {
         let mut buf = [0; 16384];
-        let n = self.tty.read(&mut buf, timeout)?;
+        let (n, woken) = self.tty.read(&mut buf, timeout, wake)?;
         if n > 0 {
             self.parser.push(&buf[..n], &mut self.pending);
         }
-        Ok(())
+        Ok(woken)
     }
 
     /// Reads and parses input, waiting until `deadline` for some to arrive,
     /// also across signals.
     fn read_until(&mut self, deadline: Instant) -> io::Result<()> {
-        retry(|| self.read(deadline.saturating_duration_since(Instant::now())))
+        retry(|| self.read(deadline.saturating_duration_since(Instant::now()), None))?;
+        Ok(())
     }
 
     /// Whether another frame may be sent: fewer than [`MAX_IN_FLIGHT`] are
@@ -826,10 +871,11 @@ impl Term {
         self.in_flight < MAX_IN_FLIGHT
     }
 
-    /// Reads and parses input, waiting up to `timeout` for some to arrive.
-    /// A signal interrupts the wait with [`io::ErrorKind::Interrupted`]
-    /// before any input is read, so calling again resumes it.
-    fn wait_input(&mut self, mut timeout: Duration) -> io::Result<()> {
+    /// Reads and parses input, waiting up to `timeout` for some to arrive or
+    /// for `wake`, and tells whether it was woken. A signal interrupts the
+    /// wait with [`io::ErrorKind::Interrupted`] before any input is read, so
+    /// calling again resumes it.
+    fn wait_input(&mut self, mut timeout: Duration, wake: &Wake) -> io::Result<bool> {
         if !self.has_room() {
             let now = Instant::now();
             if now >= self.probe_at {
@@ -843,7 +889,7 @@ impl Term {
         if let Some(next) = self.next_size_poll {
             timeout = timeout.min(next.saturating_duration_since(Instant::now()));
         }
-        self.read(timeout)?;
+        let woken = self.read(timeout, Some(wake))?;
         if !self.key_releases && self.parser.lone_escape() {
             // In legacy mode a lone ESC may be a key. With the kitty keyboard
             // protocol even the Escape key has an unambiguous CSI encoding.
@@ -874,7 +920,7 @@ impl Term {
             self.pending.push_back(Input::Resize(self.tty.size()?));
             *next = Instant::now() + SIZE_POLL;
         }
-        Ok(())
+        Ok(woken)
     }
 
     fn present(

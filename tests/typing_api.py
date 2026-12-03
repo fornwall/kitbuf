@@ -40,6 +40,8 @@ def draw() -> None:
                     assert_type(event.focused, bool)
                 case Event.Dialog():
                     assert_type(event.ok, bool)
+                case Event.Wake():
+                    pass
                 case _:
                     assert_never(event)
 
@@ -51,7 +53,7 @@ def handle(event: WindowEvent) -> None:
         case Event.Mouse():
             assert_type(event.kind, MouseKind)
             assert_type(event.button, Button | None)
-        case Event.Redraw() | Event.Resize() | Event.Focus() | Event.Dialog():
+        case Event.Redraw() | Event.Resize() | Event.Focus() | Event.Dialog() | Event.Wake():
             pass
         case _:
             assert_never(event)

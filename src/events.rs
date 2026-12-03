@@ -36,6 +36,7 @@ pub enum Event {
     Dialog {
         ok: bool,
     },
+    Wake {},
     Key {
         key: String,
         state: String,
@@ -63,6 +64,7 @@ impl From<kitbuf_core::Event> for Event {
             NativeEvent::Resize { width, height } => Self::Resize { width, height },
             NativeEvent::Focus(focused) => Self::Focus { focused },
             NativeEvent::Dialog { ok } => Self::Dialog { ok },
+            NativeEvent::Wake => Self::Wake {},
             NativeEvent::Key(event) => Self::Key {
                 key: key_name(event.key),
                 state: match event.state {

@@ -1,10 +1,11 @@
 //! Minimal unix terminal plumbing: raw mode, window size and polling.
 
 use std::fs::File;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, PipeReader, PipeWriter, Read as _, Write as _};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt as _;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 fn check(ret: libc::c_int) -> io::Result<()> {
@@ -123,16 +124,25 @@ impl Tty {
         })
     }
 
-    /// Reads one batch, returning zero on timeout. A signal interrupts the
-    /// wait with [`io::ErrorKind::Interrupted`].
-    pub(crate) fn read(&self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
-        if !wait_fd(self.fd(), Interest::Read, timeout)? {
-            return Ok(0);
+    /// Reads one batch, returning zero on timeout. With a `wake`, the wait
+    /// also ends when it is woken, which the flag returned tells. A signal
+    /// interrupts the wait with [`io::ErrorKind::Interrupted`].
+    pub(crate) fn read(
+        &self,
+        buf: &mut [u8],
+        timeout: Duration,
+        wake: Option<&Wake>,
+    ) -> io::Result<(usize, bool)> {
+        let wake_fd = wake.map(|wake| wake.read.as_raw_fd());
+        let [ready, woken] = wait_fd(self.fd(), Interest::Read, wake_fd, timeout)?;
+        let woken = woken && wake.is_some_and(Wake::clear);
+        if !ready {
+            return Ok((0, woken));
         }
         match (&self.file).read(buf) {
             Ok(0) => Err(io::ErrorKind::UnexpectedEof.into()),
-            Err(e) if retry_io(&e) => Ok(0),
-            result => result,
+            Err(e) if retry_io(&e) => Ok((0, woken)),
+            result => Ok((result?, woken)),
         }
     }
 
@@ -182,59 +192,137 @@ pub(crate) enum Interest {
 
 /// A signal wakes the caller so it can check its deadline again.
 pub(crate) fn wait(file: &File, interest: Interest, timeout: Duration) -> io::Result<bool> {
-    match wait_fd(file.as_raw_fd(), interest, timeout) {
+    match wait_fd(file.as_raw_fd(), interest, None, timeout) {
         Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(false),
-        result => result,
+        result => result.map(|[ready, _]| ready),
     }
 }
 
+/// Waits until `fd` is ready or, if given, `wake` is readable, and tells
+/// which are. A signal interrupts the wait with [`io::ErrorKind::Interrupted`].
 #[cfg(not(target_os = "macos"))]
-fn wait_fd(fd: RawFd, interest: Interest, timeout: Duration) -> io::Result<bool> {
-    let mut fds = libc::pollfd {
-        fd,
-        events: match interest {
-            Interest::Read => libc::POLLIN,
-            Interest::Write => libc::POLLOUT,
-        },
-        revents: 0,
+fn wait_fd(
+    fd: RawFd,
+    interest: Interest,
+    wake: Option<RawFd>,
+    timeout: Duration,
+) -> io::Result<[bool; 2]> {
+    let events = match interest {
+        Interest::Read => libc::POLLIN,
+        Interest::Write => libc::POLLOUT,
     };
+    // poll ignores negative file descriptors.
+    let mut fds =
+        [(fd, events), (wake.unwrap_or(-1), libc::POLLIN)].map(|(fd, events)| libc::pollfd {
+            fd,
+            events,
+            revents: 0,
+        });
     // Rounding down would busy-poll for the last fraction of every frame.
     let ms =
         libc::c_int::try_from(timeout.as_nanos().div_ceil(1_000_000)).unwrap_or(libc::c_int::MAX);
-    // SAFETY: `fds` is a single valid pollfd.
-    let ret = unsafe { libc::poll(&raw mut fds, 1, ms) };
+    // SAFETY: `fds` holds two valid pollfds.
+    let ret = unsafe { libc::poll(fds.as_mut_ptr(), 2, ms) };
     check(ret)?;
-    Ok(ret > 0)
+    Ok(fds.map(|fd| fd.revents != 0))
 }
 
 /// Waits with `select`, as `poll` on macOS does not support devices such
 /// as the terminal: it reports them as always readable.
 #[cfg(target_os = "macos")]
-fn wait_fd(fd: RawFd, interest: Interest, timeout: Duration) -> io::Result<bool> {
-    if fd as usize >= libc::FD_SETSIZE {
+fn wait_fd(
+    fd: RawFd,
+    interest: Interest,
+    wake: Option<RawFd>,
+    timeout: Duration,
+) -> io::Result<[bool; 2]> {
+    let max = wake.map_or(fd, |wake| wake.max(fd));
+    if max as usize >= libc::FD_SETSIZE {
         return Err(io::Error::other(format!(
-            "the terminal's file descriptor ({fd}) is too large for select"
+            "file descriptor {max} is too large for select"
         )));
     }
+    // Read and write sets.
     // SAFETY: all zeros is a valid, empty fd_set.
-    let mut set: libc::fd_set = unsafe { std::mem::zeroed() };
-    // SAFETY: `fd` is within the set, as checked above.
-    unsafe { libc::FD_SET(fd, &raw mut set) };
+    let mut sets: [libc::fd_set; 2] = unsafe { std::mem::zeroed() };
+    let fds = [
+        Some((fd, interest)),
+        wake.map(|wake| (wake, Interest::Read)),
+    ];
+    for &(fd, interest) in fds.iter().flatten() {
+        // SAFETY: `fd` is within the set, as checked above.
+        unsafe { libc::FD_SET(fd, &raw mut sets[interest as usize]) };
+    }
     // Long timeouts are invalid for select, and callers wait again anyway.
     let micros = timeout.min(Duration::from_hours(24)).as_micros();
     let mut tv = libc::timeval {
         tv_sec: (micros / 1_000_000) as libc::time_t,
         tv_usec: (micros % 1_000_000) as libc::suseconds_t,
     };
-    let null = std::ptr::null_mut();
-    let (read, write) = match interest {
-        Interest::Read => (&raw mut set, null),
-        Interest::Write => (null, &raw mut set),
-    };
-    // SAFETY: the set and the timeval are valid for the call.
-    let ret = unsafe { libc::select(fd + 1, read, write, null, &raw mut tv) };
+    let [read, write] = &mut sets;
+    // SAFETY: the sets and the timeval are valid for the call.
+    let ret = unsafe { libc::select(max + 1, read, write, std::ptr::null_mut(), &raw mut tv) };
     check(ret)?;
-    Ok(ret > 0)
+    Ok(fds.map(|fd| {
+        fd.is_some_and(|(fd, interest)| {
+            // SAFETY: `fd` is within the set, as checked above.
+            ret > 0 && unsafe { libc::FD_ISSET(fd, &raw const sets[interest as usize]) }
+        })
+    }))
+}
+
+/// A pipe that ends waits for input when woken, from any thread or from a
+/// signal handler.
+#[derive(Debug)]
+pub(crate) struct Wake {
+    read: PipeReader,
+    write: PipeWriter,
+    /// Set by a wake until the pipe has been read, so that repeated wakes
+    /// write one byte.
+    woken: AtomicBool,
+}
+
+impl Wake {
+    /// Makes a nonblocking pipe, closed on exec.
+    pub(crate) fn new() -> io::Result<Self> {
+        let (read, write) = io::pipe()?;
+        for fd in [read.as_raw_fd(), write.as_raw_fd()] {
+            let nonblocking: libc::c_int = 1;
+            // SAFETY: FIONBIO reads one int, and the pipe is open.
+            check(unsafe { libc::ioctl(fd, libc::FIONBIO, &raw const nonblocking) })?;
+        }
+        let woken = AtomicBool::new(false);
+        Ok(Self { read, write, woken })
+    }
+
+    /// Ends the current or next wait. Async-signal-safe: it only swaps an
+    /// atomic and writes to the pipe, which then holds a byte or so at most,
+    /// so the write succeeds and leaves `errno` as it was.
+    pub(crate) fn wake(&self) {
+        if !self.woken.swap(true, Ordering::AcqRel) {
+            // SAFETY: the buffer holds one byte, and the pipe is open.
+            unsafe { libc::write(self.write.as_raw_fd(), b"w".as_ptr().cast(), 1) };
+        }
+    }
+
+    /// Waits up to `timeout` to be woken, and tells whether it was. A signal
+    /// interrupts the wait with [`io::ErrorKind::Interrupted`].
+    pub(crate) fn wait(&self, timeout: Duration) -> io::Result<bool> {
+        let [ready, _] = wait_fd(self.read.as_raw_fd(), Interest::Read, None, timeout)?;
+        Ok(ready && self.clear())
+    }
+
+    /// Empties the pipe after a wait found it readable, and tells whether it
+    /// was woken.
+    fn clear(&self) -> bool {
+        // Read before clearing the flag. A wake in between finds it still set
+        // and writes nothing, and the swap below reports it. Clearing first
+        // could leave the flag set by a wake whose byte the read takes, and
+        // later wakes would never write again. The swap also acquires what
+        // the wakes it reports released, such as messages sent before them.
+        while let Ok(1..) = (&self.read).read(&mut [0; 8]) {}
+        self.woken.swap(false, Ordering::AcqRel)
+    }
 }
 
 impl Drop for Tty {

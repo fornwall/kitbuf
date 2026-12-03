@@ -58,7 +58,7 @@ class Mods:
 
 @disjoint_base
 class Event:
-    """Match the event returned by a window against one of its six variants."""
+    """Match the event returned by a window against one of its seven variants."""
 
     @final
     class Redraw(Event):
@@ -99,6 +99,13 @@ class Event:
         @property
         def ok(self) -> bool:
             """True for OK, False for Cancel."""
+
+    @final
+    class Wake(Event):
+        """Another thread or a signal handler woke the window. Several wakes may arrive as one."""
+
+        __match_args__ = ()
+        def __new__(cls) -> Self: ...
 
     @final
     class Key(Event):
@@ -175,7 +182,13 @@ class Event:
             """Modifiers held during the event."""
 
 type WindowEvent = (
-    Event.Redraw | Event.Resize | Event.Key | Event.Mouse | Event.Focus | Event.Dialog
+    Event.Redraw
+    | Event.Resize
+    | Event.Key
+    | Event.Mouse
+    | Event.Focus
+    | Event.Dialog
+    | Event.Wake
 )
 """Any event a window returns.
 

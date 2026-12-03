@@ -14,10 +14,11 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kitbuf::{Event, Key, Window};
+use kitbuf::{Event, Key, Waker, Window};
 
 /// Set for the child process, which opens the window.
 const CHILD_ENV: &str = "KITBUF_TEST_CHILD";
@@ -361,6 +362,175 @@ fn mask_sigusr1(how: libc::c_int) -> io::Result<()> {
     }
 }
 
+#[test]
+fn wakes_come_from_other_threads() {
+    if std::env::var_os(CHILD_ENV).is_some() {
+        wake_from_threads();
+        return;
+    }
+    let mut term = FakeTerminal::start("wakes_come_from_other_threads");
+    term.wait_for(Duration::from_secs(10), |t| t.wrote(0, b"all-woken"));
+    // The child checks that it used no CPU time to speak of while it waited.
+    term.run_for(Duration::from_millis(300));
+    term.pty.write_all(b"a").expect("a key press is written");
+    term.wait_for(Duration::from_secs(5), |t| {
+        t.wrote(0, b"woken-while-drawing")
+    });
+    term.close();
+}
+
+/// The child process: wakes from other threads end waits for input with
+/// `Event::Wake`, which coalesce and are never lost.
+fn wake_from_threads() {
+    let mut window = Window::builder()
+        .continuous(false)
+        .open()
+        .expect("open window");
+    assert_eq!(window.next_event(), Some(Event::Redraw), "the first frame");
+    window.present().expect("the first frame is presented");
+
+    let waker = window.waker();
+    let start = Instant::now();
+    let delay = Duration::from_millis(100);
+    let thread = wake_after(waker.clone(), delay);
+    assert_eq!(window.next_event(), Some(Event::Wake), "woken while idle");
+    assert!(start.elapsed() >= delay, "the wait ended before the wake");
+    thread.join().expect("the waking thread ends");
+
+    // Each thread sends messages, waking the window after each. A lost wake
+    // leaves messages behind and the window waiting until the test times out.
+    let (sender, receiver) = mpsc::channel();
+    let wake_with_messages = |messages: usize| {
+        let (sender, waker) = (sender.clone(), waker.clone());
+        thread::spawn(move || {
+            for i in 0..messages {
+                sender.send(i).expect("the window receives");
+                waker.wake();
+                if i % 50 == 0 {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            }
+        })
+    };
+    let threads: Vec<_> = (0..4).map(|_| wake_with_messages(250)).collect();
+    let mut messages = 0;
+    while messages < 1000 {
+        assert_eq!(
+            window.next_event(),
+            Some(Event::Wake),
+            "woken with messages"
+        );
+        messages += receiver.try_iter().count();
+    }
+    for thread in threads {
+        thread.join().expect("the waking thread ends");
+    }
+
+    // Wakes that come before the window waits arrive as one.
+    let threads: Vec<_> = (0..4).map(|_| wake_with_messages(100)).collect();
+    for thread in threads {
+        thread.join().expect("the waking thread ends");
+    }
+    assert_eq!(window.next_event(), Some(Event::Wake), "one wake for many");
+    window.request_redraw();
+    assert_eq!(window.next_event(), Some(Event::Redraw), "no second wake");
+    window.text(0, 0, "all-woken");
+    window.present().expect("the frame is presented");
+
+    let idle_since = cpu_time();
+    assert!(
+        matches!(window.next_event(), Some(Event::Key(k)) if k.key == Key::Char('a')),
+        "the key press ends the wait"
+    );
+    let cpu = cpu_time().saturating_sub(idle_since);
+    assert!(
+        cpu < Duration::from_millis(100),
+        "{cpu:?} of CPU time used while waiting for input"
+    );
+
+    // Wakes also come while drawing continuously.
+    window.set_continuous(true);
+    let thread = wake_after(waker, delay);
+    loop {
+        match window.next_event() {
+            Some(Event::Redraw) => window.present().expect("the frame is presented"),
+            Some(Event::Wake) => break,
+            event => panic!("expected a frame or a wake, got {event:?}"),
+        }
+    }
+    thread.join().expect("the waking thread ends");
+    assert_eq!(window.next_event(), Some(Event::Redraw), "drawing goes on");
+    window.text(0, 1, "woken-while-drawing");
+    window.present().expect("the frame is presented");
+    window.set_continuous(false);
+    while window.next_event().is_some() {}
+}
+
+#[test]
+fn wakes_get_through_to_a_stalled_terminal() {
+    if std::env::var_os(CHILD_ENV).is_some() {
+        wake_stalled();
+        return;
+    }
+    let mut replies = REPLIES;
+    replies[4].1 = b""; // Acknowledge no frames.
+    let mut term = FakeTerminal::start_with("wakes_get_through_to_a_stalled_terminal", replies);
+    // The child closes the window itself.
+    term.wait_exit(0);
+    assert_eq!(term.frames, 2, "frames sent:\n{}", term.tail());
+    assert!(
+        !term.wrote(0, b"skipped-frame"),
+        "a wake did not skip the frame"
+    );
+}
+
+/// The child process: wakes are not held back by a terminal that has no room
+/// for more frames, and skip a frame that waits for room.
+fn wake_stalled() {
+    let mut window = Window::builder()
+        .continuous(false)
+        .open()
+        .expect("open window");
+    for _ in 0..2 {
+        assert_eq!(
+            window.next_event(),
+            Some(Event::Redraw),
+            "a frame with room"
+        );
+        window.present().expect("the frame is presented");
+        window.request_redraw();
+    }
+
+    // The redraw waits for room, which never comes.
+    let waker = window.waker();
+    let start = Instant::now();
+    let delay = Duration::from_millis(100);
+    let thread = wake_after(waker.clone(), delay);
+    assert_eq!(window.next_event(), Some(Event::Wake), "woken without room");
+    assert!(start.elapsed() >= delay, "the wait ended before the wake");
+    thread.join().expect("the waking thread ends");
+
+    waker.wake();
+    window.text(0, 0, "skipped-frame");
+    window.present().expect("the wake skips the frame");
+    assert_eq!(
+        window.next_event(),
+        Some(Event::Wake),
+        "the wake comes after"
+    );
+    drop(window);
+    // Harmless once the window is gone.
+    waker.wake();
+}
+
+/// Wakes the window from a new thread after `delay`.
+fn wake_after(waker: Waker, delay: Duration) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        thread::sleep(delay);
+        waker.wake();
+    })
+}
+
 /// The child process: shows frames until closed, asking for one on each key
 /// press when not drawing continuously.
 fn show_window(continuous: bool) {
@@ -588,6 +758,12 @@ impl FakeTerminal {
         self.pty
             .write_all(b"\x1b[99;5u")
             .expect("ctrl+c is written");
+        self.wait_exit(start);
+    }
+
+    /// Checks that the child exits, and that it restored the terminal after
+    /// writing `start` bytes.
+    fn wait_exit(&mut self, start: usize) {
         self.wait_for(Duration::from_secs(10), |t| {
             t.child.try_wait().expect("child status").is_some()
         });
