@@ -429,12 +429,7 @@ impl Window {
             snapshot.frames_left = snapshot.frames_left.saturating_sub(1);
             if snapshot.frames_left == 0 {
                 self.open = false;
-                let rect = Rect {
-                    x: 0,
-                    y: 0,
-                    w: self.width,
-                    h: self.height,
-                };
+                let rect = Rect::full(self.width, self.height);
                 std::fs::write(
                     &snapshot.path,
                     kitty::png(&self.pixels, self.width, rect, kitty::UP),

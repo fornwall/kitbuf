@@ -41,6 +41,12 @@ pub(crate) struct Rect {
     pub h: usize,
 }
 
+impl Rect {
+    pub(crate) const fn full(w: usize, h: usize) -> Self {
+        Self { x: 0, y: 0, w, h }
+    }
+}
+
 /// Placement of the canvas image on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Layout {
@@ -136,19 +142,15 @@ impl Renderer {
             cols,
             rows,
         } = layout;
-        let (id, fresh) = match self.image {
-            Some((id, l)) if l == layout => (id, false),
+        let id = match self.image {
+            Some((id, l)) if l == layout => id,
             old => {
                 // A new blank image placed over the whole screen, below the text.
                 let id = self.next_id;
                 self.next_id = if id == PROBE_ID - 1 { FIRST_ID } else { id + 1 };
-                let rect = Rect {
-                    x: 0,
-                    y: 0,
-                    w: width,
-                    h: height,
-                };
-                let blank = png(&vec![0; width * height], width, rect, NONE);
+                self.prev.clear();
+                self.prev.resize(pixels.len(), 0);
+                let blank = png(&self.prev, width, Rect::full(width, height), NONE);
                 out.extend_from_slice(b"\x1b[2J\x1b[H");
                 let keys = format!("a=T,i={id},p=1,f=100,c={cols},r={rows},C=1,z={Z_INDEX},q=2");
                 command(out, &keys, "q=2", &blank);
@@ -156,7 +158,7 @@ impl Renderer {
                     delete(out, old);
                 }
                 self.image = Some((id, layout));
-                (id, true)
+                id
             }
         };
 
@@ -167,17 +169,7 @@ impl Renderer {
             .enumerate()
             .filter_map(|(band, y)| {
                 let y1 = (y + band_height).min(height);
-                let rect = if fresh {
-                    Some(Rect {
-                        x: 0,
-                        y,
-                        w: width,
-                        h: y1 - y,
-                    })
-                } else {
-                    damage(&self.prev, &pixels, width, y, y1)
-                };
-                rect.map(|r| (band, r))
+                damage(&self.prev, &pixels, width, y, y1).map(|rect| (band, rect))
             })
             .collect();
 
@@ -447,12 +439,7 @@ mod tests {
             .map(|i| ((i / 257) << 16) | (i % 257))
             .collect();
         let row = |i: u32| [0, (i >> 8) as u8, i as u8];
-        let rect = Rect {
-            x: 0,
-            y: 0,
-            w: 257,
-            h: 2,
-        };
+        let rect = Rect::full(257, 2);
         let mut up = vec![UP];
         up.extend((0..257).flat_map(row));
         up.push(UP);
@@ -492,12 +479,7 @@ mod tests {
         assert_eq!(decode(&png(&pixels, 2, square, UP)), (2, 3, palette, up));
         // A byte per pixel from 17 colors, so sub takes the byte on the left.
         let pixels: Vec<u32> = (0..17).rev().collect();
-        let row = Rect {
-            x: 0,
-            y: 0,
-            w: 17,
-            h: 1,
-        };
+        let row = Rect::full(17, 1);
         let (depth, kind, palette, sub) = decode(&png(&pixels, 17, row, SUB));
         assert_eq!((depth, kind, palette.len()), (8, 3, 3 * 17), "header");
         let mut expected = vec![SUB, 16];
@@ -507,27 +489,18 @@ mod tests {
 
     #[test]
     fn damage_finds_bounding_box() {
-        let prev = vec![0; 16];
-        let mut cur = prev.clone();
-        assert_eq!(damage(&prev, &cur, 4, 0, 4), None);
+        let prev = [0; 16];
+        let mut cur = prev;
+        cur[0] = 1; // Outside the band.
         cur[4 + 2] = 1;
         cur[2 * 4 + 1] = 1;
         assert_eq!(
-            damage(&prev, &cur, 4, 0, 4),
+            damage(&prev, &cur, 4, 1, 4),
             Some(Rect {
                 x: 1,
                 y: 1,
                 w: 2,
                 h: 2
-            })
-        );
-        assert_eq!(
-            damage(&prev, &cur, 4, 2, 4),
-            Some(Rect {
-                x: 1,
-                y: 2,
-                w: 1,
-                h: 1
             })
         );
     }
@@ -556,13 +529,18 @@ mod tests {
         };
         let mut renderer = Renderer::new();
         let mut out = Vec::new();
-        renderer.frame(vec![7; 8 * 130], layout, &mut out);
-        assert!(!out.is_empty(), "first frame creates the image");
+        renderer.frame(vec![0; 8 * 130], layout, &mut out);
+        let placement = std::str::from_utf8(&out).expect("ascii");
+        assert!(placement.contains("a=T,"), "first frame places the image");
+        assert!(
+            !placement.contains("a=f,"),
+            "black pixels are already on screen"
+        );
         out.clear();
-        renderer.frame(vec![7; 8 * 130], layout, &mut out);
+        renderer.frame(vec![0; 8 * 130], layout, &mut out);
         assert!(out.is_empty(), "nothing changed");
-        let mut changed = vec![7; 8 * 130];
-        changed[100 * 8 + 3] = 0;
+        let mut changed = vec![0; 8 * 130];
+        changed[100 * 8 + 3] = 7;
         renderer.frame(changed, layout, &mut out);
         let text = String::from_utf8(out).expect("ascii");
         assert!(
