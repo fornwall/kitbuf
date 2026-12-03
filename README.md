@@ -27,8 +27,8 @@ the functionality for Rust applications.
 
 ![Launching the demo in kitty and dragging the Frequency and Harmonic sliders as the waves move.](https://raw.githubusercontent.com/fornwall/kitbuf/main/docs/harmonic-playground.gif)
 
-Run `./matplotlib-example.py` with [uv](https://docs.astral.sh/uv/) installed to
-see an interactive demo.
+Run `./matplotlib-example.py` with [uv](https://docs.astral.sh/uv/) installed for an
+interactive demo.
 
 [Download the script](https://raw.githubusercontent.com/fornwall/kitbuf/main/matplotlib-example.py)
 or inspect it below:
