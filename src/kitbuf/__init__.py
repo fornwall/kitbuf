@@ -14,20 +14,15 @@ __all__ = [
     "rgb",
 ]
 
-
-def __getattr__(name):
-    # Importing typing takes several times as long as kitbuf, so the type
-    # aliases are defined on first use. Keep them in step with __init__.pyi.
-    if name not in {"Button", "KeyState", "MouseKind", "WindowEvent"}:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from typing import Literal
-
-    type KeyState = Literal["press", "repeat", "release"]
-    type MouseKind = Literal["press", "release", "move", "scroll"]
-    type Button = Literal["left", "middle", "right", "back", "forward"]
-    type WindowEvent = (
-        Event.Redraw | Event.Resize | Event.Key | Event.Mouse | Event.Focus | Event.Dialog
-    )
-    aliases = {alias.__name__: alias for alias in (KeyState, MouseKind, Button, WindowEvent)}
-    globals().update(aliases)
-    return aliases[name]
+# Type checkers read the aliases from __init__.pyi. These definitions let
+# programs import them too. Python evaluates an alias only when asked for its
+# value, so typing, which takes several times as long to import as kitbuf,
+# loads only then. Keep them in step with __init__.pyi. Linters that read the
+# strings as forward references report them as undefined names.
+# ruff: noqa: F821
+type KeyState = __import__("typing").Literal["press", "repeat", "release"]
+type MouseKind = __import__("typing").Literal["press", "release", "move", "scroll"]
+type Button = __import__("typing").Literal["left", "middle", "right", "back", "forward"]
+type WindowEvent = (
+    Event.Redraw | Event.Resize | Event.Key | Event.Mouse | Event.Focus | Event.Dialog
+)

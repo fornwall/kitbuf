@@ -25,9 +25,10 @@ class PackageTests(unittest.TestCase):
     def test_type_aliases(self):
         def aliases(name):
             tree = ast.parse(files(kitbuf).joinpath(name).read_text())
+            # The runtime aliases import typing only when evaluated.
             return {
-                node.name.id: ast.dump(node.value)
-                for node in ast.walk(tree)
+                node.name.id: ast.unparse(node.value).replace("__import__('typing').", "")
+                for node in tree.body
                 if isinstance(node, ast.TypeAlias)
             }
 
@@ -41,9 +42,8 @@ class PackageTests(unittest.TestCase):
             self.assertTrue(get_args(alias.__value__))
         variants = {value for value in vars(kitbuf.Event).values() if isinstance(value, type)}
         self.assertEqual(set(get_args(kitbuf.WindowEvent.__value__)), variants)
-        self.assertFalse(hasattr(kitbuf, "Missing"))
-        # Programs that never use the aliases do not pay for importing typing.
-        probe = "import sys, kitbuf; kitbuf.Window; assert 'typing' not in sys.modules"
+        # Importing them does not import typing, which is slow to import.
+        probe = "import sys; from kitbuf import *; assert 'typing' not in sys.modules"
         subprocess.run([sys.executable, "-Ic", probe], check=True)
 
     def test_unsupported_terminal(self):
