@@ -181,10 +181,11 @@ class Window:
     """A full-screen pixel canvas in the terminal.
 
     Use `with Window(...) as window` to restore the terminal on exit. Iterate over
-    the window for input and redraw events. Ctrl+C ends iteration. Opening a
-    window raises `UnsupportedTerminalError` if the terminal lacks usable kitty
-    graphics animation or cannot report its pixel size. A probe that times out
-    raises `TimeoutError`.
+    the window for input and redraw events. Ctrl+C ends iteration. Signal
+    handlers run while the window waits, and exceptions they raise propagate.
+    Opening a window raises `UnsupportedTerminalError` if the terminal lacks
+    usable kitty graphics animation or cannot report its pixel size. A probe
+    that times out raises `TimeoutError`.
 
     `scale` is the canvas pixel size in terminal pixels. Larger values reduce the
     number of pixels to draw. `max_fps` limits the frame rate (0 removes the

@@ -73,6 +73,71 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "terminal does not support the kitty graphics protocol\n")
 
+    def test_signal_handlers_run_while_waiting(self):
+        # The child answers its own tty's startup queries in advance, as a
+        # terminal with kitty graphics would. An alarm every 10 ms runs a
+        # handler while present waits for the frame rate limit, and then one
+        # that raises while the window waits for input.
+        probe = dedent(r"""
+            import fcntl, os, pty, signal, struct, termios, tty
+            import kitbuf
+
+            os.environ.pop("KITBUF_SNAPSHOT", None)
+            master, slave = pty.openpty()
+            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("4H", 24, 80, 160, 96))
+            tty.setraw(slave)
+            device_attributes = b"\x1b[?62;22c"
+            graphics_ok = b"\x1b_Gi=1801650174;OK\x1b\\"  # For the probe image.
+            modes = b"\x1b[?1016;2$y\x1b[?2048;2$y"
+            os.write(master, graphics_ok * 2 + modes + device_attributes)
+
+            class Stop(Exception):
+                pass
+
+            def stop(signum, frame):
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                # Answer the query sent on close.
+                os.write(master, device_attributes)
+                raise Stop
+
+            calls = 0
+
+            def count(signum, frame):
+                global calls
+                calls += 1
+
+            signal.signal(signal.SIGALRM, count)
+            signal.setitimer(signal.ITIMER_REAL, 0.01, 0.01)
+            try:
+                with kitbuf.Window(max_fps=5, continuous=False) as window:
+                    window.next_event()
+                    width, height = window.size()
+                    pixels = bytes(4 * width * height)
+                    window.present(pixels)
+                    before = calls
+                    window.present(pixels)
+                    assert calls - before > 1, f"{calls - before} calls while presenting"
+                    signal.signal(signal.SIGALRM, stop)
+                    for event in window:
+                        print(event)
+            except Stop:
+                print("stopped")
+            output = b""
+            while b"\x1b[?1049l" not in output:
+                output += os.read(master, 4096)
+            print("restored")
+        """)
+        result = subprocess.run(
+            [sys.executable, "-Ic", probe],
+            start_new_session=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "stopped\nrestored\n")
+
 
 class WindowTests(unittest.TestCase):
     def setUp(self):

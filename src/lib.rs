@@ -2,6 +2,8 @@
 mod events;
 mod pixels;
 
+use std::io;
+
 use events::{Event, Mods};
 use kitbuf_core::{Text, Window as NativeWindow};
 use pyo3::{
@@ -91,14 +93,17 @@ impl Window {
         slf
     }
 
-    fn __next__(&mut self, py: Python<'_>) -> Option<Event> {
+    fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<Event>> {
         self.next_event(py)
     }
 
     /// Wait for the next event, or return None when the window closes.
-    fn next_event(&mut self, py: Python<'_>) -> Option<Event> {
-        let window = self.inner.as_mut()?;
-        py.detach(|| window.next_event()).map(Into::into)
+    fn next_event(&mut self, py: Python<'_>) -> PyResult<Option<Event>> {
+        let Some(window) = self.inner.as_mut() else {
+            return Ok(None);
+        };
+        let event = wait(py, || window.try_next_event())?;
+        Ok(event.ok().flatten().map(Into::into))
     }
 
     /// Canvas size (width, height) in pixels.
@@ -210,8 +215,22 @@ impl Window {
     fn present(&mut self, pixels: &Bound<'_, PyAny>) -> PyResult<()> {
         let window = self.inner_mut()?;
         pixels::copy(pixels, window)?;
-        pixels.py().detach(|| window.present())?;
+        wait(pixels.py(), || window.try_present())??;
         Ok(())
+    }
+}
+
+/// Waits without the GIL. As PEP 475 asks, a signal runs the Python signal
+/// handlers, and the wait resumes unless one of them raises.
+fn wait<T: Send>(
+    py: Python<'_>,
+    mut f: impl FnMut() -> io::Result<T> + Send,
+) -> PyResult<io::Result<T>> {
+    loop {
+        match py.detach(&mut f) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => py.check_signals()?,
+            result => return Ok(result),
+        }
     }
 }
 
