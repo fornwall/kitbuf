@@ -1,20 +1,16 @@
 import ast
 import ctypes
 import inspect
-import os
 import re
-import struct
 import subprocess
 import sys
 import unittest
 from array import array
 from importlib.resources import files
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from textwrap import dedent
 from typing import get_args
-from unittest.mock import patch
 
+import fake_terminal
 import kitbuf
 
 # A child's preamble: its own pty as the controlling terminal, with the
@@ -23,7 +19,6 @@ PTY_TERMINAL = dedent(r"""
     import fcntl, os, pty, struct, termios, tty
     import kitbuf
 
-    os.environ.pop("KITBUF_SNAPSHOT", None)
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("4H", 24, 80, 160, 96))
@@ -134,7 +129,6 @@ class PackageTests(unittest.TestCase):
                 import fcntl, os, pty, termios, tty
                 import kitbuf
 
-                os.environ.pop("KITBUF_SNAPSHOT", None)
                 master, slave = pty.openpty()
                 fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
                 tty.setraw(slave)
@@ -330,20 +324,40 @@ class EventTests(unittest.TestCase):
             hash(Event.Redraw())
 
 
+def edits(written):
+    """The canvas edits in each frame: position, size and RGB data. Edits of
+    the tiny canvases here are small enough to be sent as raw pixels."""
+    return [
+        [
+            ((int(keys["x"]), int(keys["y"]), int(keys["s"]), int(keys["v"])), data)
+            for keys, data in frame
+            if keys["a"] == "f"
+        ]
+        for frame in fake_terminal.frames(written)
+    ]
+
+
+# One frame that paints the 4 by 2 canvas 0x123456.
+SOLID = [[((0, 0, 4, 2), bytes.fromhex("123456") * 8)]]
+
+
 class WindowTests(unittest.TestCase):
-    def setUp(self):
-        directory = self.enterContext(TemporaryDirectory())
-        self.snapshot = Path(directory, "frame.png")
-        self.enterContext(
-            patch.dict(
-                os.environ,
-                {
-                    "KITBUF_SNAPSHOT": str(self.snapshot),
-                    "KITBUF_SNAPSHOT_SIZE": "4x2",
-                    "KITBUF_SNAPSHOT_FRAMES": "1",
-                },
-            )
-        )
+    """The windows run in child processes, with a fake terminal of one cell
+    of 4 by 2 pixels."""
+
+    def presented(self, pixels, order="bgra", check=lambda: None):
+        """Shows pixels in a 4 by 2 window, calls check, and returns the edits."""
+
+        def show():
+            with kitbuf.Window(scale=1, max_fps=None) as window:
+                self.assertIsInstance(next(window), kitbuf.Event.Redraw)
+                self.assertEqual(window.size, (4, 2))
+                window.present(pixels, order=order)
+                check()
+                # The terminal presses ctrl+c after the frame.
+                self.assertIsNone(next(window, None))
+
+        return edits(fake_terminal.run(show, frames=1))
 
     def test_present_buffers(self):
         color = kitbuf.rgb(0x12, 0x34, 0x56)
@@ -362,7 +376,6 @@ class WindowTests(unittest.TestCase):
                 calls.append("release")
                 view.release()
 
-        exporter = Exporter()
         samples = {
             "read-only bytes": raw,
             "writable bytearray": bytearray(raw),
@@ -373,22 +386,16 @@ class WindowTests(unittest.TestCase):
             "2D uint32": memoryview(raw).cast("I", (2, 4)),
             "3D native bytes": memoryview(raw).cast("B", (2, 4, 4)),
             "ctypes array without strides": (ctypes.c_uint32 * 8)(*words),
-            "Python buffer exporter": exporter,
         }
         for label, pixels in samples.items():
-            with self.subTest(label=label), kitbuf.Window(scale=1, max_fps=None) as window:
-                self.assertIsInstance(next(window), kitbuf.Event.Redraw)
-                self.assertEqual(window.size, (4, 2))
-                window.present(pixels)
-                if pixels is exporter:
-                    self.assertEqual(calls, ["acquire", "release"])
-                self.assertIsNone(next(window, None))
-                data = self.snapshot.read_bytes()
-                self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
-                self.assertEqual(struct.unpack_from(">II", data, 16), (4, 2))
-                # kitbuf encodes a solid-color frame as a one-entry PNG palette.
-                self.assertIn(b"\x00\x00\x00\x03PLTE\x12\x34\x56", data)
-                self.snapshot.unlink()
+            with self.subTest(label=label):
+                self.assertEqual(self.presented(pixels), SOLID)
+
+        def released():
+            self.assertEqual(calls, ["acquire", "release"])
+
+        with self.subTest(label="Python buffer exporter"):
+            self.assertEqual(self.presented(Exporter(), check=released), SOLID)
 
     def test_present_rgba(self):
         raw = bytes([0x12, 0x34, 0x56, 0xFF]) * 8
@@ -398,102 +405,127 @@ class WindowTests(unittest.TestCase):
             "uint32": memoryview(raw).cast("I", (2, 4)),
         }
         for label, pixels in samples.items():
-            with self.subTest(label=label), kitbuf.Window(scale=1, max_fps=None) as window:
-                next(window)
-                window.present(pixels, order="rgba")
-                self.assertIn(b"\x00\x00\x00\x03PLTE\x12\x34\x56", self.snapshot.read_bytes())
-                self.snapshot.unlink()
+            with self.subTest(label=label):
+                self.assertEqual(self.presented(pixels, order="rgba"), SOLID)
 
     def test_rejects_invalid_buffers_then_presents(self):
-        with kitbuf.Window(scale=1, max_fps=None) as window:
-            next(window)
-            with self.assertRaises(TypeError):
-                window.present([0] * 8)
-            with self.assertRaises(ValueError):
-                window.present(bytes(31))
-            with self.assertRaises(BufferError):
-                window.present(memoryview(bytes(64))[::2])
-            with self.assertRaises(TypeError):
-                window.present(array("f", [0.0] * 8))
-            with self.assertRaises(TypeError):
-                window.present((ctypes.c_uint32.__ctype_be__ * 8)())
-            with self.assertRaises(ValueError):
-                window.present(memoryview(bytes(32)).cast("I", (4, 2)))
-            with self.assertRaisesRegex(ValueError, "^order must be either 'bgra' or 'rgba'$"):
-                window.present(bytes(32), order="argb")
-            window.present(bytes(32))
-        self.assertTrue(self.snapshot.is_file())
+        def check():
+            with kitbuf.Window(scale=1, max_fps=None) as window:
+                next(window)
+                with self.assertRaises(TypeError):
+                    window.present([0] * 8)
+                with self.assertRaises(ValueError):
+                    window.present(bytes(31))
+                with self.assertRaises(BufferError):
+                    window.present(memoryview(bytes(64))[::2])
+                with self.assertRaises(TypeError):
+                    window.present(array("f", [0.0] * 8))
+                with self.assertRaises(TypeError):
+                    window.present((ctypes.c_uint32.__ctype_be__ * 8)())
+                with self.assertRaises(ValueError):
+                    window.present(memoryview(bytes(32)).cast("I", (4, 2)))
+                with self.assertRaisesRegex(ValueError, "^order must be either 'bgra' or 'rgba'$"):
+                    window.present(bytes(32), order="argb")
+                window.present(bytes(32))
+                self.assertIsNone(next(window, None))
+
+        # A black frame on the black canvas needs no edits.
+        self.assertEqual(edits(fake_terminal.run(check, frames=1)), [[]])
 
     def test_rejects_out_of_range_arguments(self):
-        window = self.enterContext(kitbuf.Window(scale=1, max_fps=None, background=0xFFFFFF))
+        def check():
+            with kitbuf.Window(scale=1, max_fps=None, background=0xFFFFFF) as window:
 
-        def set_scale(scale):
-            window.scale = scale
+                def set_scale(scale):
+                    window.scale = scale
 
-        cases = [
-            (lambda: kitbuf.Window(scale=0), "scale must be at least 1"),
-            (lambda: set_scale(-1), "scale must be at least 1"),
-            (lambda: kitbuf.Window(max_fps=0), "max_fps must be at least 1, or None for no limit"),
-            (lambda: kitbuf.Window(background=-1), "background must be in range(0, 0x1000000)"),
-            (lambda: window.text(0, 0, "x", fg=0x1000000), "fg must be in range(0, 0x1000000)"),
-            (lambda: window.text(0, 0, "x", bg=-1), "bg must be in range(0, 0x1000000)"),
-            (lambda: kitbuf.rgb(256, 0, 0), "r must be in range(0, 256)"),
-            (lambda: kitbuf.rgb(0, -1, 0), "g must be in range(0, 256)"),
-            (lambda: kitbuf.rgb(0, 0, 1000), "b must be in range(0, 256)"),
-        ]
-        for call, message in cases:
-            with self.subTest(message), self.assertRaisesRegex(ValueError, f"^{re.escape(message)}$"):
-                call()
-        self.assertEqual(window.scale, 1)
-        self.assertEqual(kitbuf.rgb(255, 255, 255), 0xFFFFFF)
-        window.text(0, 0, "x", fg=0xFFFFFF, bg=0)
+                cases = [
+                    (lambda: kitbuf.Window(scale=0), "scale must be at least 1"),
+                    (lambda: set_scale(-1), "scale must be at least 1"),
+                    (
+                        lambda: kitbuf.Window(max_fps=0),
+                        "max_fps must be at least 1, or None for no limit",
+                    ),
+                    (
+                        lambda: kitbuf.Window(background=-1),
+                        "background must be in range(0, 0x1000000)",
+                    ),
+                    (
+                        lambda: window.text(0, 0, "x", fg=0x1000000),
+                        "fg must be in range(0, 0x1000000)",
+                    ),
+                    (lambda: window.text(0, 0, "x", bg=-1), "bg must be in range(0, 0x1000000)"),
+                    (lambda: kitbuf.rgb(256, 0, 0), "r must be in range(0, 256)"),
+                    (lambda: kitbuf.rgb(0, -1, 0), "g must be in range(0, 256)"),
+                    (lambda: kitbuf.rgb(0, 0, 1000), "b must be in range(0, 256)"),
+                ]
+                for call, message in cases:
+                    with self.assertRaisesRegex(ValueError, f"^{re.escape(message)}$", msg=message):
+                        call()
+                self.assertEqual(window.scale, 1)
+                self.assertEqual(kitbuf.rgb(255, 255, 255), 0xFFFFFF)
+                window.text(0, 0, "x", fg=0xFFFFFF, bg=0)
+
+        fake_terminal.run(check)
 
     def test_resize_and_event_iteration(self):
-        with kitbuf.Window(scale=1, max_fps=None) as window:
-            self.assertIsInstance(next(window), kitbuf.Event.Redraw)
-            window.scale = 2
-            event = next(window)
-            self.assertIsInstance(event, kitbuf.Event.Resize)
-            self.assertEqual((event.width, event.height), (2, 1))
-            self.assertEqual((window.size, window.scale), ((2, 1), 2))
-            self.assertIsInstance(next(window), kitbuf.Event.Redraw)
-            window.present(bytes(8))
-            self.assertEqual(list(window), [])
+        def check():
+            with kitbuf.Window(scale=1, max_fps=None) as window:
+                self.assertIsInstance(next(window), kitbuf.Event.Redraw)
+                window.scale = 2
+                event = next(window)
+                self.assertIsInstance(event, kitbuf.Event.Resize)
+                self.assertEqual((event.width, event.height), (2, 1))
+                self.assertEqual((window.size, window.scale), ((2, 1), 2))
+                self.assertIsInstance(next(window), kitbuf.Event.Redraw)
+                window.present(bytes(8))
+                # The terminal presses ctrl+c after the frame.
+                self.assertEqual(list(window), [])
+
+        fake_terminal.run(check, frames=1)
 
     def test_properties(self):
-        with kitbuf.Window(scale=1, max_fps=None) as window:
-            self.assertEqual((window.size, window.cells, window.scale), ((4, 2), (1, 1), 1))
-            self.assertFalse(window.show_fps)
-            self.assertIsNone(window.mouse_pos)
-            window.show_fps = True
-            self.assertTrue(window.show_fps)
-            for name in ("size", "cells", "mouse_pos"):
-                with self.subTest(name=name), self.assertRaises(AttributeError):
-                    setattr(window, name, None)
+        def check():
+            with kitbuf.Window(scale=1, max_fps=None) as window:
+                self.assertEqual((window.size, window.cells, window.scale), ((4, 2), (1, 1), 1))
+                self.assertFalse(window.show_fps)
+                self.assertIsNone(window.mouse_pos)
+                window.show_fps = True
+                self.assertTrue(window.show_fps)
+                for name in ("size", "cells", "mouse_pos"):
+                    with self.assertRaises(AttributeError, msg=name):
+                        setattr(window, name, None)
+
+        fake_terminal.run(check)
 
     def test_key_names(self):
-        with kitbuf.Window() as window:
-            # Each name in Keys is one that key events can report.
-            for name, value in vars(kitbuf.Keys).items():
-                if name.isupper():
-                    with self.subTest(name):
-                        self.assertFalse(window.is_key_down(value))
-            self.assertFalse(window.is_key_down("a"))
-            # Input reports character keys in lowercase, so "A" is never held.
-            with self.assertRaisesRegex(ValueError, 'lowercase, as in "a"'):
-                window.is_key_down("A")
-            with self.assertRaisesRegex(ValueError, 'lowercase, as in "ä"'):
-                window.is_key_down("Ä")
-            with self.assertRaises(ValueError):
-                window.is_key_down("esc")
+        def check():
+            with kitbuf.Window() as window:
+                # Each name in Keys is one that key events can report.
+                for name, value in vars(kitbuf.Keys).items():
+                    if name.isupper():
+                        self.assertFalse(window.is_key_down(value), name)
+                self.assertFalse(window.is_key_down("a"))
+                # Input reports character keys in lowercase, so "A" is never held.
+                with self.assertRaisesRegex(ValueError, 'lowercase, as in "a"'):
+                    window.is_key_down("A")
+                with self.assertRaisesRegex(ValueError, 'lowercase, as in "ä"'):
+                    window.is_key_down("Ä")
+                with self.assertRaises(ValueError):
+                    window.is_key_down("esc")
+
+        fake_terminal.run(check)
 
     def test_close_after_exception(self):
-        with self.assertRaisesRegex(RuntimeError, "test"), kitbuf.Window() as window:
-            raise RuntimeError("test")
-        self.assertIsNone(next(window, None))
-        window.close()
-        for name in ("size", "cells", "scale", "show_fps", "mouse_pos"):
-            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "window is closed"):
-                getattr(window, name)
-        with self.assertRaisesRegex(ValueError, "window is closed"):
-            window.scale = 1
+        def check():
+            with self.assertRaisesRegex(RuntimeError, "test"), kitbuf.Window() as window:
+                raise RuntimeError("test")
+            self.assertIsNone(next(window, None))
+            window.close()
+            for name in ("size", "cells", "scale", "show_fps", "mouse_pos"):
+                with self.assertRaisesRegex(ValueError, "window is closed", msg=name):
+                    getattr(window, name)
+            with self.assertRaisesRegex(ValueError, "window is closed"):
+                window.scale = 1
+
+        fake_terminal.run(check)
