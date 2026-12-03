@@ -438,7 +438,8 @@ impl Window {
             thread::sleep(timeout);
             return;
         };
-        if term.wait_input(timeout).is_err() {
+        // A present outside Redraw may already have read the next input.
+        if term.pending.is_empty() && term.wait_input(timeout).is_err() {
             self.open = false;
         }
         let (key_releases, pixel_mouse) = (term.key_releases, term.pixel_mouse);
@@ -572,7 +573,7 @@ impl Fps {
 /// The version of kitty from an XTVERSION reply like `kitty(0.45.0)`, if it
 /// is older than 0.49: those break chunked animation frame data.
 fn kitty_before_0_49(reply: &str) -> Option<&str> {
-    let version = reply.strip_prefix("kitty(")?.strip_suffix(')')?;
+    let version = reply.strip_circumfix("kitty(", ')')?;
     let minor: u32 = version
         .strip_prefix("0.")?
         .split('.')
@@ -617,7 +618,7 @@ impl Term {
             if reply == Some("OK") {
                 continue;
             }
-            let reply = reply.map_or_else(String::new, |r| format!(" (it replied {r:?})"));
+            let reply = reply.map_or_default(|r| format!(" (it replied {r:?})"));
             let tmux = if std::env::var_os("TMUX").is_some() {
                 "; tmux is not supported"
             } else {
@@ -718,6 +719,7 @@ impl Term {
     /// Reads and parses input, waiting up to `timeout` for some to arrive.
     fn read(&mut self, mut timeout: Duration) -> io::Result<()> {
         let mut buf = [0; 16384];
+        let start = self.pending.len();
         while self.tty.wait_readable(timeout)? {
             let n = self.tty.file().read(&mut buf)?;
             if n == 0 {
@@ -732,9 +734,11 @@ impl Term {
                 break;
             }
         }
-        let before = self.pending.len();
-        self.pending.retain(|i| !matches!(i, Input::StatusOk));
-        self.in_flight = self.in_flight.saturating_sub(before - self.pending.len());
+        let acks = self
+            .pending
+            .extract_if(start.., |i| matches!(i, Input::StatusOk))
+            .count();
+        self.in_flight = self.in_flight.saturating_sub(acks);
         Ok(())
     }
 

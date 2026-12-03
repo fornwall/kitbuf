@@ -7,11 +7,7 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::time::Duration;
 
 fn check(ret: libc::c_int) -> io::Result<()> {
-    if ret < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    (ret >= 0).ok_or_else(io::Error::last_os_error)
 }
 
 /// The number of online CPUs, at least one.

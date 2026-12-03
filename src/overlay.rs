@@ -40,15 +40,9 @@ impl Style {
             }
         }
         for (color, base) in [(self.fg, 38), (self.bg, 48)] {
-            if let Some(c) = color {
-                write!(
-                    out,
-                    ";{base};2;{};{};{}",
-                    c >> 16 & 0xff,
-                    c >> 8 & 0xff,
-                    c & 0xff
-                )
-                .ok();
+            if let Some(color) = color {
+                let [_, r, g, b] = color.to_be_bytes();
+                write!(out, ";{base};2;{r};{g};{b}").ok();
             }
         }
         out.push(b'm');
@@ -347,7 +341,7 @@ impl Dialog {
             Key::Escape | Key::Char('n') => return Some(false),
             Key::Char('y') => return Some(true),
             Key::Tab | Key::Left | Key::Right | Key::Char('h' | 'l') => {
-                self.ok_focused = !self.ok_focused;
+                self.ok_focused.toggle();
             }
             _ => {}
         }
