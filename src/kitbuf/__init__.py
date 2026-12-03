@@ -1,6 +1,6 @@
 """A full-screen pixel canvas in the terminal."""
 
-from ._kitbuf import Event, Mods, UnsupportedTerminalError, Window, rgb
+from ._kitbuf import Event, Mods, UnsupportedTerminalError, Waker, Window, rgb
 
 __all__ = [
     "Button",
@@ -11,6 +11,7 @@ __all__ = [
     "MouseKind",
     "PixelOrder",
     "UnsupportedTerminalError",
+    "Waker",
     "Window",
     "WindowEvent",
     "rgb",

@@ -1,5 +1,6 @@
 """Static checks for consumers of the installed wheel."""
 
+import threading
 from array import array
 from typing import Literal, assert_never, assert_type
 
@@ -11,6 +12,7 @@ from kitbuf import (
     Mods,
     MouseKind,
     PixelOrder,
+    Waker,
     Window,
     WindowEvent,
     rgb,
@@ -102,6 +104,12 @@ def handle_constructed_events() -> None:
     handle(Event.Resize(80, 24))
 
 
+def wake_from_thread(window: Window) -> None:
+    waker = window.waker()
+    assert_type(waker, Waker)
+    threading.Thread(target=waker.wake).start()
+
+
 def invalid_calls(window: Window, key: Event.Key) -> None:
     # Each ignore must suppress an error in both checkers.
     # pyrefly: ignore[bad-argument-type]
@@ -120,3 +128,5 @@ def invalid_calls(window: Window, key: Event.Key) -> None:
     Mods(True)  # ty: ignore[too-many-positional-arguments]
     # pyrefly: ignore[missing-attribute]
     window.is_key_down(Keys.ESC)  # ty: ignore[missing-attribute]
+    # pyrefly: ignore[missing-argument]
+    Waker()  # ty: ignore[missing-argument]

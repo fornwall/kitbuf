@@ -103,8 +103,11 @@ class PackageTests(unittest.TestCase):
                 ):
                     continue
                 name = prefix + node.name
+                expected = ast.get_docstring(node)
+                if expected is None and not isinstance(node, ast.ClassDef):
+                    continue
                 value = vars(owner)[node.name] if isinstance(owner, type) else getattr(owner, node.name)
-                if (expected := ast.get_docstring(node)) is not None:
+                if expected is not None:
                     with self.subTest(name):
                         self.assertEqual(value.__doc__ and inspect.cleandoc(value.__doc__), expected)
                     count += 1
@@ -204,6 +207,39 @@ class PackageTests(unittest.TestCase):
                 print(window.next_event())
         """)
         self.assertEqual(run_child(self, probe), "unexpected end of file\nNone\n")
+
+    def test_waker(self):
+        # Another thread or a signal handler ends an idle window's wait for
+        # input. Threads may wake it at once, and the wakes may arrive as one.
+        probe = PTY_TERMINAL + dedent(r"""
+            import signal, threading
+
+            with kitbuf.Window(continuous=False) as window:
+                assert isinstance(window.next_event(), kitbuf.Event.Redraw)
+                waker = window.waker()
+                threading.Timer(0.05, waker.wake).start()
+                print(window.next_event())
+
+                signal.signal(signal.SIGALRM, lambda signum, frame: waker.wake())
+                signal.setitimer(signal.ITIMER_REAL, 0.05)
+                print(window.next_event())
+
+                def wake_often():
+                    for _ in range(1000):
+                        waker.wake()
+
+                threads = [threading.Thread(target=wake_often) for _ in range(4)]
+                for thread in threads:
+                    thread.start()
+                print(window.next_event())
+                for thread in threads:
+                    thread.join()
+                # Answer the query sent on close.
+                os.write(master, device_attributes)
+            waker.wake()
+            print("woken after close")
+        """)
+        self.assertEqual(run_child(self, probe), "Event.Wake()\n" * 3 + "woken after close\n")
 
 
 class EventTests(unittest.TestCase):

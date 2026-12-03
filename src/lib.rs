@@ -154,6 +154,14 @@ impl Window {
         Ok(wait(py, || window.try_next_event())??.map(Into::into))
     }
 
+    /// Return a `Waker` with which other threads can end the window's wait for events.
+    ///
+    /// Call it before the event loop. While the window waits, a call from
+    /// another thread to its methods raises `RuntimeError`.
+    fn waker(&self) -> PyResult<Waker> {
+        Ok(Waker(self.inner()?.waker()))
+    }
+
     /// The canvas width and height in pixels.
     #[getter]
     fn size(&self) -> PyResult<(usize, usize)> {
@@ -328,6 +336,27 @@ impl Window {
     }
 }
 
+/// Wakes a window from another thread, so that its `next_event` returns `Event.Wake`.
+///
+/// `Window.waker` makes one, and any number of threads can share it. To pass
+/// data to the window's thread, put it on a `queue.Queue` before calling
+/// `wake`, and drain the queue on `Event.Wake`.
+#[pyclass(module = "kitbuf", frozen)]
+struct Waker(kitbuf_core::Waker);
+
+#[pymethods]
+impl Waker {
+    /// Make the window's `next_event` return `Event.Wake` as soon as it would return input.
+    ///
+    /// Neither the frame rate limit nor a slow terminal holds the event back.
+    /// It requests no frame: on `Event.Wake`, call `Window.request_redraw` to
+    /// draw one. Several wakes before the window sees them arrive as one.
+    /// After the window has closed, this does nothing. It never blocks.
+    fn wake(&self) {
+        self.0.wake();
+    }
+}
+
 /// Waits without the GIL. As PEP 475 asks, a signal runs the Python signal
 /// handlers, and the wait resumes unless one of them raises.
 fn wait<T: Send>(
@@ -365,6 +394,7 @@ fn _kitbuf(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Window>()?;
     m.add_class::<Event>()?;
     m.add_class::<Mods>()?;
+    m.add_class::<Waker>()?;
     m.add_function(wrap_pyfunction!(rgb, m)?)?;
     Ok(())
 }

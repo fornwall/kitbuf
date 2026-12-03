@@ -89,7 +89,7 @@ pub enum Event {
         /// True for OK, False for Cancel.
         ok: bool,
     },
-    /// Another thread or a signal handler woke the window. Several wakes may arrive as one.
+    /// Another thread or a signal handler called `Waker.wake`. Several wakes may arrive as one.
     Wake {},
     /// A key changed state. For example, `case Event.Key(key="q", state="press")`.
     ///

@@ -1,6 +1,6 @@
 from collections.abc import Buffer
 from types import TracebackType
-from typing import ClassVar, Final, Literal, Self, final
+from typing import ClassVar, Final, Literal, Never, Self, final
 
 from typing_extensions import disjoint_base
 
@@ -13,6 +13,7 @@ __all__ = [
     "MouseKind",
     "PixelOrder",
     "UnsupportedTerminalError",
+    "Waker",
     "Window",
     "WindowEvent",
     "rgb",
@@ -151,7 +152,7 @@ class Event:
 
     @final
     class Wake(Event):
-        """Another thread or a signal handler woke the window. Several wakes may arrive as one."""
+        """Another thread or a signal handler called `Waker.wake`. Several wakes may arrive as one."""
 
         __match_args__ = ()
         def __new__(cls) -> Self: ...
@@ -306,6 +307,12 @@ class Window:
 
         Raises `OSError` if the terminal fails, which also closes the window.
         """
+    def waker(self) -> Waker:
+        """Return a `Waker` with which other threads can end the window's wait for events.
+
+        Call it before the event loop. While the window waits, a call from
+        another thread to its methods raises `RuntimeError`.
+        """
     @property
     def size(self) -> tuple[int, int]:
         """The canvas width and height in pixels."""
@@ -388,4 +395,23 @@ class Window:
         Pass a character such as `"a"` or a name such as `Keys.SHIFT`. An
         unknown name, including an uppercase character, raises `ValueError`.
         Held keys are tracked on terminals with key release reporting.
+        """
+
+@final
+class Waker:
+    """Wakes a window from another thread, so that its `next_event` returns `Event.Wake`.
+
+    `Window.waker` makes one, and any number of threads can share it. To pass
+    data to the window's thread, put it on a `queue.Queue` before calling
+    `wake`, and drain the queue on `Event.Wake`.
+    """
+
+    def __new__(cls, _unconstructible: Never) -> Never: ...
+    def wake(self) -> None:
+        """Make the window's `next_event` return `Event.Wake` as soon as it would return input.
+
+        Neither the frame rate limit nor a slow terminal holds the event back.
+        It requests no frame: on `Event.Wake`, call `Window.request_redraw` to
+        draw one. Several wakes before the window sees them arrive as one.
+        After the window has closed, this does nothing. It never blocks.
         """

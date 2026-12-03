@@ -2,6 +2,8 @@
 
 ::: kitbuf.Window
 
+::: kitbuf.Waker
+
 ::: kitbuf.PixelOrder
 
 ::: kitbuf.rgb

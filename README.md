@@ -263,6 +263,11 @@ if __name__ == "__main__":
   `window.present(pixels, order="rgba")`. Alpha is ignored.
 - Set `window.continuous = False` to draw on demand. Call
   `window.request_redraw()` when the next frame is ready to draw.
+- To hand work from other threads to the event loop, get
+  `waker = window.waker()` before the loop. A thread puts its result on a
+  `queue.Queue` and calls `waker.wake()`, and the loop drains the queue on
+  `Event.Wake`. While the window waits, other threads can't call its
+  methods, but they can wake it.
 - Use `window.is_key_down(key)` and `window.mouse_pos` to poll input state.
 - Call `window.text(col, row, text, ...)` to overlay styled text for the next
   frame. `window.cells` gives the terminal size in text cells.
