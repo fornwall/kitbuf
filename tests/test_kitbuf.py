@@ -58,7 +58,7 @@ class PackageTests(unittest.TestCase):
             # The runtime aliases import typing only when evaluated.
             return {
                 node.name.id: ast.unparse(node.value).replace("__import__('typing').", "")
-                for node in tree.body
+                for node in ast.walk(tree)
                 if isinstance(node, ast.TypeAlias)
             }
 
