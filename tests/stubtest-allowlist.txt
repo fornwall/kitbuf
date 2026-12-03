@@ -1,0 +1,8 @@
+# Stubtest expects each PEP 695 type alias to be the Union or Literal it
+# names, rather than the TypeAliasType object Python creates. test_type_aliases
+# in test_kitbuf.py compares these aliases with the stub instead.
+kitbuf.Button
+kitbuf.KeyState
+kitbuf.MouseKind
+kitbuf.PixelOrder
+kitbuf.WindowEvent
