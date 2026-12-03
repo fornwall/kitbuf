@@ -244,6 +244,10 @@ if __name__ == "__main__":
   `Event.Key("c", mods=Mods(ctrl=True))` or
   `Event.Mouse("press", 10, 20, button="left")`. Events and modifiers compare
   equal by value and print as such constructor calls.
+- `Event.Key.key` names a character key by its lowercase character, such as
+  `"a"`, and function keys `"f1"` to `"f35"`. `Keys` holds the other names.
+  Match `case Event.Key(key=Keys.ESCAPE)` so that type checkers catch a
+  misspelled name.
 - On `Event.Redraw`, use `window.size` for the canvas width and height in
   pixels. Draw into your buffer and call `window.present(pixels)`. Resize the
   buffer when the canvas size changes.

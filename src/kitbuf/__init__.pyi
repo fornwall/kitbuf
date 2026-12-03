@@ -1,6 +1,6 @@
 from collections.abc import Buffer
 from types import TracebackType
-from typing import ClassVar, Literal, Self, final
+from typing import ClassVar, Final, Literal, Self, final
 
 from typing_extensions import disjoint_base
 
@@ -8,6 +8,7 @@ __all__ = [
     "Button",
     "Event",
     "KeyState",
+    "Keys",
     "Mods",
     "MouseKind",
     "PixelOrder",
@@ -67,6 +68,37 @@ class Mods:
     @property
     def super_key(self) -> bool:
         """Whether Super (Command or Windows) is held."""
+
+@final
+class Keys:
+    """Names of keys, as `Event.Key.key` reports them and `Window.is_key_down` accepts them.
+
+    Match `case Event.Key(key=Keys.ESCAPE)` rather than `key="escape"`, so that
+    type checkers report a misspelled name. Character keys are named by their
+    unshifted, lowercase character, such as `"a"`, and function keys by `"f1"`
+    through `"f35"`.
+    """
+
+    ENTER: Final = "enter"
+    TAB: Final = "tab"
+    BACKSPACE: Final = "backspace"
+    ESCAPE: Final = "escape"
+    UP: Final = "up"
+    DOWN: Final = "down"
+    LEFT: Final = "left"
+    RIGHT: Final = "right"
+    HOME: Final = "home"
+    END: Final = "end"
+    PAGE_UP: Final = "page_up"
+    PAGE_DOWN: Final = "page_down"
+    INSERT: Final = "insert"
+    DELETE: Final = "delete"
+    SHIFT: Final = "shift"
+    CTRL: Final = "ctrl"
+    ALT: Final = "alt"
+    SUPER: Final = "super"
+    CAPS_LOCK: Final = "caps_lock"
+    SPACE: Final = " "
 
 @disjoint_base
 class Event:
@@ -143,9 +175,10 @@ class Event:
         def key(self) -> str:
             """The unshifted key name.
 
-            Character keys use the character itself, such
-            as `"a"` or `" "`. Named keys include `"enter"`, `"escape"`, `"left"`,
-            `"page_up"` and `"f1"` through `"f35"`. Other codes use `"other:<code>"`.
+            Character keys use the lowercase character itself, such as `"a"` or
+            `" "`. Named keys are listed in `Keys`, such as `Keys.ESCAPE`
+            (`"escape"`), and function keys are `"f1"` through `"f35"`. Other
+            codes use `"other:<code>"`.
             """
         @property
         def state(self) -> KeyState:
@@ -352,5 +385,7 @@ class Window:
     def is_key_down(self, key: str) -> bool:
         """Return whether a key is held. Pass a name from `Event.Key.key`.
 
+        Pass a character such as `"a"` or a name such as `Keys.SHIFT`. An
+        unknown name, including an uppercase character, raises `ValueError`.
         Held keys are tracked on terminals with key release reporting.
         """

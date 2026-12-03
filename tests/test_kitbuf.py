@@ -72,9 +72,23 @@ class PackageTests(unittest.TestCase):
             self.assertTrue(get_args(alias.__value__))
         variants = {value for value in vars(kitbuf.Event).values() if isinstance(value, type)}
         self.assertEqual(set(get_args(kitbuf.WindowEvent.__value__)), variants)
-        # Importing them does not import typing, which is slow to import.
-        probe = "import sys; from kitbuf import *; assert 'typing' not in sys.modules"
+        # Importing them does not import typing or enum, which are slow to import.
+        probe = "import sys; from kitbuf import *; assert not {'enum', 'typing'} & set(sys.modules)"
         subprocess.run([sys.executable, "-Ic", probe], check=True)
+
+    def test_keys(self):
+        tree = ast.parse(files(kitbuf).joinpath("__init__.pyi").read_text())
+        classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
+        stub = {
+            node.target.id: ast.literal_eval(node.value)
+            for node in classes["Keys"].body
+            if isinstance(node, ast.AnnAssign)
+        }
+        # The names are written twice: for runtime use and in the stub.
+        runtime = {name: value for name, value in vars(kitbuf.Keys).items() if name.isupper()}
+        self.assertEqual(runtime, stub)
+        self.assertEqual((len(runtime), runtime["ESCAPE"], runtime["SPACE"]), (20, "escape", " "))
+        self.assertIn("Keys", kitbuf.__all__)
 
     def test_unsupported_terminal(self):
         self.assertTrue(issubclass(kitbuf.UnsupportedTerminalError, OSError))
@@ -389,6 +403,22 @@ class WindowTests(unittest.TestCase):
             for name in ("size", "cells", "mouse_pos"):
                 with self.subTest(name=name), self.assertRaises(AttributeError):
                     setattr(window, name, None)
+
+    def test_key_names(self):
+        with kitbuf.Window() as window:
+            # Each name in Keys is one that Event.Key.key can report.
+            for name, value in vars(kitbuf.Keys).items():
+                if name.isupper():
+                    with self.subTest(name):
+                        self.assertFalse(window.is_key_down(value))
+            self.assertFalse(window.is_key_down("a"))
+            # Input reports character keys in lowercase, so "A" is never held.
+            with self.assertRaisesRegex(ValueError, 'lowercase, as in "a"'):
+                window.is_key_down("A")
+            with self.assertRaisesRegex(ValueError, 'lowercase, as in "ä"'):
+                window.is_key_down("Ä")
+            with self.assertRaises(ValueError):
+                window.is_key_down("esc")
 
     def test_close_after_exception(self):
         with self.assertRaisesRegex(RuntimeError, "test"), kitbuf.Window() as window:

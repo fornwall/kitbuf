@@ -12,6 +12,11 @@
 
 ::: kitbuf.Mods
 
+::: kitbuf.Keys
+    options:
+      show_if_no_docstring: true
+      show_labels: false
+
 ::: kitbuf.KeyState
 
 ::: kitbuf.MouseKind

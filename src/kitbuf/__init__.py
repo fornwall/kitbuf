@@ -6,6 +6,7 @@ __all__ = [
     "Button",
     "Event",
     "KeyState",
+    "Keys",
     "Mods",
     "MouseKind",
     "PixelOrder",
@@ -41,3 +42,29 @@ def _type_aliases():
 
 
 KeyState, MouseKind, Button, PixelOrder, WindowEvent = _type_aliases()
+
+
+# Key names, documented in __init__.pyi. A plain class, as importing enum would
+# take longer than importing kitbuf. Keep the names in step with __init__.pyi
+# and NAMED_KEYS in src/events.rs.
+class Keys:
+    ENTER = "enter"
+    TAB = "tab"
+    BACKSPACE = "backspace"
+    ESCAPE = "escape"
+    UP = "up"
+    DOWN = "down"
+    LEFT = "left"
+    RIGHT = "right"
+    HOME = "home"
+    END = "end"
+    PAGE_UP = "page_up"
+    PAGE_DOWN = "page_down"
+    INSERT = "insert"
+    DELETE = "delete"
+    SHIFT = "shift"
+    CTRL = "ctrl"
+    ALT = "alt"
+    SUPER = "super"
+    CAPS_LOCK = "caps_lock"
+    SPACE = " "

@@ -210,6 +210,7 @@ impl From<kitbuf_core::Event> for Event {
     }
 }
 
+// Python lists these names in Keys, in src/kitbuf/__init__.py and __init__.pyi.
 const NAMED_KEYS: &[(Key, &str)] = &[
     (Key::Enter, "enter"),
     (Key::Tab, "tab"),
@@ -249,6 +250,13 @@ fn key_name(key: Key) -> String {
 pub fn parse_key(name: &str) -> PyResult<Key> {
     let mut chars = name.chars();
     if let (Some(c), None) = (chars.next(), chars.next()) {
+        // Input lowercases character keys like this, so no other is ever held.
+        let lower = c.to_lowercase().next().unwrap_or(c);
+        if lower != c {
+            return Err(PyValueError::new_err(format!(
+                "unknown key {name:?}: character keys are lowercase, as in \"{lower}\""
+            )));
+        }
         return Ok(Key::Char(c));
     }
     NAMED_KEYS

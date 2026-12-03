@@ -6,6 +6,7 @@ from typing import Literal, assert_never, assert_type
 from kitbuf import (
     Button,
     Event,
+    Keys,
     KeyState,
     Mods,
     MouseKind,
@@ -79,6 +80,17 @@ def present_image(window: Window, image: bytes, order: PixelOrder = "rgba") -> N
     window.present(image, order=order)
 
 
+def handle_keys(window: Window, event: WindowEvent) -> None:
+    assert_type(Keys.ESCAPE, Literal["escape"])
+    assert_type(Keys.SPACE, Literal[" "])
+    match event:
+        case Event.Key(key=Keys.ESCAPE | Keys.SPACE, state="press"):
+            window.close()
+        case _:
+            pass
+    window.is_key_down(Keys.SHIFT)
+
+
 def handle_constructed_events() -> None:
     key = Event.Key("c", mods=Mods(ctrl=True))
     assert_type(key, Event.Key)
@@ -106,3 +118,5 @@ def invalid_calls(window: Window, key: Event.Key) -> None:
     _button: Button = "wheel"  # ty: ignore[invalid-assignment]
     # pyrefly: ignore[bad-argument-count]
     Mods(True)  # ty: ignore[too-many-positional-arguments]
+    # pyrefly: ignore[missing-attribute]
+    window.is_key_down(Keys.ESC)  # ty: ignore[missing-attribute]
