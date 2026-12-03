@@ -47,14 +47,8 @@ fn continuous_window_keeps_drawing() {
     // At the default 60 fps, a second gives about 60 frames. They stop if
     // waiting for input blocks instead of timing out, as it does when `poll`
     // wrongly reports input.
-    let before = term.frames;
-    term.run_until(Duration::from_secs(1), |t| t.frames >= before + 10);
-    let frames = term.frames - before;
-    assert!(
-        frames >= 10,
-        "only {frames} frames in a second without input:\n{}",
-        term.tail()
-    );
+    let target = term.frames + 10;
+    term.wait_for(Duration::from_secs(1), |t| t.frames >= target);
     term.close();
 }
 
@@ -67,7 +61,7 @@ fn idle_window_waits_for_input() {
     let mut term = FakeTerminal::start("idle_window_waits_for_input");
 
     // Without input, the first frame is the only one.
-    term.run_until(Duration::from_secs(1), |_| false);
+    term.run_for(Duration::from_secs(1));
     assert_eq!(term.frames, 1, "frames without input:\n{}", term.tail());
 
     // A key press asks for one more. The child checks that it used no CPU
@@ -75,7 +69,7 @@ fn idle_window_waits_for_input() {
     term.pty
         .write_all(b"\x1b[97u")
         .expect("a key press is written");
-    term.run_until(Duration::from_secs(1), |_| false);
+    term.run_for(Duration::from_secs(1));
     assert_eq!(term.frames, 2, "frames after a key press:\n{}", term.tail());
     term.close();
 }
@@ -89,24 +83,19 @@ fn overdue_frames_wait_for_terminal_progress() {
     let mut term = FakeTerminal::start("overdue_frames_wait_for_terminal_progress");
     term.ack_frames = false;
     let before = term.frames;
-    term.run_until(Duration::from_secs(5), |t| t.probe.is_some());
-    let tag = term
-        .probe
-        .take()
-        .expect("the writer checked for lost replies");
+    let tag = term.next_probe();
     assert_eq!(term.frames - before, 2, "a timeout must not admit frames");
 
     // A delayed frame acknowledgement admits one frame. A reply to a probe
     // sent before that frame cannot acknowledge it.
     term.pty.write_all(b"\x1b[0n").expect("delayed status");
-    term.run_until(Duration::from_secs(1), |t| t.frames == before + 3);
+    term.wait_for(Duration::from_secs(1), |t| t.frames == before + 3);
     write!(term.pty, "\x1b_Gi={tag};OK\x1b\\").expect("late probe reply");
-    term.run_until(Duration::from_secs(5), |t| t.probe.is_some());
-    let tag = term.probe.take().expect("the writer checked again");
+    let tag = term.next_probe();
     assert_eq!(term.frames, before + 3, "the stale reply admitted a frame");
 
     write!(term.pty, "\x1b_Gi={tag};OK\x1b\\").expect("current probe reply");
-    term.run_until(Duration::from_secs(1), |t| t.frames >= before + 5);
+    term.wait_for(Duration::from_secs(1), |t| t.frames >= before + 5);
     assert_eq!(term.frames, before + 5, "lost acknowledgements recovered");
     term.close();
 }
@@ -140,16 +129,7 @@ fn quit_with_a_full_output_queue() {
     }
     let mut term = FakeTerminal::start("quit_with_a_full_output_queue");
     let start = term.written.len();
-    let chunk = b"\x1b_Ga=f,q=2";
-    term.run_until(Duration::from_secs(5), |t| {
-        t.written[start..].windows(chunk.len()).any(|w| w == chunk)
-    });
-    assert!(
-        term.written[start..]
-            .windows(chunk.len())
-            .any(|w| w == chunk),
-        "large frame started"
-    );
+    term.wait_for(Duration::from_secs(5), |t| t.wrote(start, b"\x1b_Ga=f,q=2"));
     // Stop reading in the middle of the upload, including during teardown.
     term.pty.write_all(b"\x1b").expect("start of quit key");
     thread::sleep(Duration::from_millis(100));
@@ -200,11 +180,10 @@ fn large_upload_waits_for_the_remote_terminal() {
     term.held_modes = Some(Vec::new());
     term.pty.write_all(b"a").expect("request a large frame");
     // Simulate ssh accepting all writes locally while the remote terminal stalls.
-    term.run_until(Duration::from_secs(5), |t| {
+    term.wait_for(Duration::from_secs(5), |t| {
         t.held_modes.as_ref().is_some_and(|held| held.len() >= 2)
     });
     let held = term.held_modes.as_ref().expect("holding mode replies");
-    assert!(held.len() >= 2, "stalled burst was retried");
     assert_eq!(held[0], held[1], "the retry checks the same burst");
     let reply = held[0];
     let sent = term.written.len() - start;
@@ -215,11 +194,11 @@ fn large_upload_waits_for_the_remote_terminal() {
     assert_eq!(term.frames, 1, "the large frame is still in progress");
 
     term.pty.write_all(reply).expect("acknowledge a burst");
-    term.run_until(Duration::from_secs(2), |t| {
+    term.wait_for(Duration::from_secs(2), |t| {
         t.written.len() - start >= sent + 64 * 1024
     });
     term.pty.write_all(reply).expect("duplicate reply");
-    term.run_until(Duration::from_millis(100), |_| false);
+    term.run_for(Duration::from_millis(100));
     let resumed = term.written.len() - start - sent;
     assert!(
         (64 * 1024..72 * 1024).contains(&resumed),
@@ -228,11 +207,8 @@ fn large_upload_waits_for_the_remote_terminal() {
     let stopping = term.written.len();
     term.close();
     assert_eq!(term.frames, 1, "quit discarded the rest of the upload");
-    let end_sync = b"\x1b[?2026l";
     assert!(
-        term.written[stopping..]
-            .windows(end_sync.len())
-            .any(|w| w == end_sync),
+        term.wrote(stopping, b"\x1b[?2026l"),
         "quit ended the interrupted synchronized update"
     );
 }
@@ -358,18 +334,41 @@ impl FakeTerminal {
             escape_start: 0,
             frames: 0,
         };
-        term.run_until(Duration::from_secs(10), |t| t.frames > 0);
-        assert!(term.frames > 0, "no frame within 10 s:\n{}", term.tail());
+        term.wait_for(Duration::from_secs(10), |t| t.frames > 0);
         term
     }
 
+    fn wrote(&self, start: usize, bytes: &[u8]) -> bool {
+        self.written[start..]
+            .windows(bytes.len())
+            .any(|w| w == bytes)
+    }
+
+    fn next_probe(&mut self) -> u32 {
+        self.wait_for(Duration::from_secs(5), |t| t.probe.is_some());
+        self.probe.take().expect("recovery probe")
+    }
+
+    fn run_for(&mut self, timeout: Duration) {
+        self.run_until(timeout, |_| false);
+    }
+
+    #[track_caller]
+    fn wait_for(&mut self, timeout: Duration, done: impl Fn(&mut Self) -> bool) {
+        assert!(
+            self.run_until(timeout, done),
+            "timed out after {timeout:?}:\n{}",
+            self.tail()
+        );
+    }
+
     /// Answers the child until `done` or the timeout, whichever comes first.
-    fn run_until(&mut self, timeout: Duration, done: impl Fn(&mut Self) -> bool) {
+    fn run_until(&mut self, timeout: Duration, done: impl Fn(&mut Self) -> bool) -> bool {
         let deadline = Instant::now() + timeout;
         while !done(self) {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return;
+                return false;
             }
             let mut buf = [0; 4096];
             match self.pty.read(&mut buf) {
@@ -385,6 +384,7 @@ impl FakeTerminal {
                 Ok(0) | Err(_) => thread::sleep(left.min(Duration::from_millis(5))),
             }
         }
+        true
     }
 
     /// Each request starts with escape. Answer as soon as its last byte arrives.
@@ -432,21 +432,17 @@ impl FakeTerminal {
         self.pty
             .write_all(b"\x1b[99;5u")
             .expect("ctrl+c is written");
-        self.run_until(Duration::from_secs(10), |t| {
-            matches!(t.child.try_wait(), Ok(Some(_)))
+        self.wait_for(Duration::from_secs(10), |t| {
+            t.child.try_wait().expect("child status").is_some()
         });
-        let status = self.child.try_wait().expect("the child can be waited for");
-        let status =
-            status.unwrap_or_else(|| panic!("no exit within 10 s of ctrl+c:\n{}", self.tail()));
+        let status = self.child.wait().expect("child exit status");
         assert!(
             status.success(),
             "the child failed ({status}):\n{}",
             self.tail()
         );
-        let teardown = &self.written[start..];
-        let contains = |bytes: &[u8]| teardown.windows(bytes.len()).any(|w| w == bytes);
         assert!(
-            contains(b"a=d,d=I") && contains(b"\x1b[?1049l"),
+            self.wrote(start, b"a=d,d=I") && self.wrote(start, b"\x1b[?1049l"),
             "the image was not deleted or the alternate screen not left:\n{}",
             self.tail()
         );
