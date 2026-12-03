@@ -1,9 +1,10 @@
-# kitbuf
+# kitbuf rust
 
 [![Crates.io](https://img.shields.io/crates/v/kitbuf.svg)](https://crates.io/crates/kitbuf)
 [![Documentation](https://docs.rs/kitbuf/badge.svg)](https://docs.rs/kitbuf)
 
-A full-screen pixel canvas in the terminal, drawn with the [kitty graphics protocol].
+Rust library exposing full-screen pixel canvas in the terminal, drawn using the
+[kitty graphics protocol].
 
 The canvas has a pixel size, a framebuffer, keyboard and mouse input with pixel
 positions, text drawn on top and an OK / Cancel dialog. It uses only the
@@ -12,8 +13,8 @@ terminal's input and output streams, so it works over ssh.
 Unix only. Requires terminals with kitty graphics animation support, such as recent
 Ghostty, Rex and kitty versions. Fails with error message on other terminals.
 
-The [Python bindings](https://pypi.org/project/kitbuf/)
-accept pixel buffers from e.g. Matplotlib and Skia.
+A [Python package](https://pypi.org/project/kitbuf/) provides the same functionality
+to Python.
 
 ```rust,no_run
 use kitbuf::{Event, Key, Window, rgb};
@@ -64,7 +65,7 @@ The other examples are `fireworks` and `mandelbrot`.
 
 ## License
 
-[Apache-2.0] or [MIT], at your option.
+[Apache-2.0] or [MIT].
 
 [kitty graphics protocol]: https://sw.kovidgoyal.net/kitty/graphics-protocol/
 [Apache-2.0]: https://github.com/fornwall/kitbuf/blob/main/LICENSE-APACHE
