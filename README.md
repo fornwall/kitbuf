@@ -230,10 +230,10 @@ if __name__ == "__main__":
   terminal on exit. Options include `scale` (default 2), `max_fps` (60, or
   `None` for no limit), `show_fps` (`False`), and `background` (black). Out
   of range values raise `ValueError`.
-- Iterate over `window` or call `window.next_event()`. Match `Event.Redraw`,
-  `Event.Key` (press, repeat, release), `Event.Mouse` (canvas pixel coordinates),
-  `Event.Resize`, `Event.Focus`, `Event.Dialog`, or `Event.Wake` (woken by
-  another thread). Ctrl+C ends the loop.
+- Iterate over `window`, or call `next(window, None)` for a single event.
+  Match `Event.Redraw`, `Event.Key` (press, repeat, release), `Event.Mouse`
+  (canvas pixel coordinates), `Event.Resize`, `Event.Focus`, `Event.Dialog`,
+  or `Event.Wake` (woken by another thread). Ctrl+C ends the loop.
   A terminal failure raises `OSError`.
   Annotate event handlers with `WindowEvent`, the union of these variants, so
   type checkers can confirm that a `match` covers them all. `KeyState`,

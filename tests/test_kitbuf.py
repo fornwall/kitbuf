@@ -171,7 +171,7 @@ class PackageTests(unittest.TestCase):
             signal.setitimer(signal.ITIMER_REAL, 0.01, 0.01)
             try:
                 with kitbuf.Window(max_fps=5) as window:
-                    window.next_event()
+                    next(window)
                     width, height = window.size
                     pixels = bytes(4 * width * height)
                     window.present(pixels)
@@ -198,13 +198,13 @@ class PackageTests(unittest.TestCase):
 
             signal.signal(signal.SIGHUP, signal.SIG_IGN)
             with kitbuf.Window() as window:
-                assert isinstance(window.next_event(), kitbuf.Event.Redraw)
+                assert isinstance(next(window), kitbuf.Event.Redraw)
                 os.close(master)
                 try:
-                    window.next_event()
+                    next(window)
                 except OSError as error:
                     print(error)
-                print(window.next_event())
+                print(next(window, None))
         """)
         self.assertEqual(run_child(self, probe), "unexpected end of file\nNone\n")
 
@@ -216,16 +216,16 @@ class PackageTests(unittest.TestCase):
             import signal, threading
 
             with kitbuf.Window() as window:
-                assert isinstance(window.next_event(), kitbuf.Event.Redraw)
+                assert isinstance(next(window), kitbuf.Event.Redraw)
                 waker = window.waker()
                 threading.Timer(0.05, waker.wake).start()
-                print(window.next_event())
+                print(next(window))
                 window.request_redraw()
-                print(window.next_event())
+                print(next(window))
 
                 signal.signal(signal.SIGALRM, lambda signum, frame: waker.wake())
                 signal.setitimer(signal.ITIMER_REAL, 0.05)
-                print(window.next_event())
+                print(next(window))
 
                 def wake_often():
                     for _ in range(1000):
@@ -234,7 +234,7 @@ class PackageTests(unittest.TestCase):
                 threads = [threading.Thread(target=wake_often) for _ in range(4)]
                 for thread in threads:
                     thread.start()
-                print(window.next_event())
+                print(next(window))
                 for thread in threads:
                     thread.join()
                 # Answer the query sent on close.
@@ -374,12 +374,12 @@ class WindowTests(unittest.TestCase):
         }
         for label, pixels in samples.items():
             with self.subTest(label=label), kitbuf.Window(scale=1, max_fps=None) as window:
-                self.assertIsInstance(window.next_event(), kitbuf.Event.Redraw)
+                self.assertIsInstance(next(window), kitbuf.Event.Redraw)
                 self.assertEqual(window.size, (4, 2))
                 window.present(pixels)
                 if pixels is exporter:
                     self.assertEqual(calls, ["acquire", "release"])
-                self.assertIsNone(window.next_event())
+                self.assertIsNone(next(window, None))
                 data = self.snapshot.read_bytes()
                 self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
                 self.assertEqual(struct.unpack_from(">II", data, 16), (4, 2))
@@ -396,14 +396,14 @@ class WindowTests(unittest.TestCase):
         }
         for label, pixels in samples.items():
             with self.subTest(label=label), kitbuf.Window(scale=1, max_fps=None) as window:
-                window.next_event()
+                next(window)
                 window.present(pixels, order="rgba")
                 self.assertIn(b"\x00\x00\x00\x03PLTE\x12\x34\x56", self.snapshot.read_bytes())
                 self.snapshot.unlink()
 
     def test_rejects_invalid_buffers_then_presents(self):
         with kitbuf.Window(scale=1, max_fps=None) as window:
-            window.next_event()
+            next(window)
             with self.assertRaises(TypeError):
                 window.present([0] * 8)
             with self.assertRaises(ValueError):
@@ -487,7 +487,7 @@ class WindowTests(unittest.TestCase):
     def test_close_after_exception(self):
         with self.assertRaisesRegex(RuntimeError, "test"), kitbuf.Window() as window:
             raise RuntimeError("test")
-        self.assertIsNone(window.next_event())
+        self.assertIsNone(next(window, None))
         window.close()
         for name in ("size", "cells", "scale", "show_fps", "mouse_pos"):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "window is closed"):

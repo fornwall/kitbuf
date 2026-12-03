@@ -263,8 +263,8 @@ class Window:
 
     Use `with Window(...) as window` to restore the terminal on exit. Iterate over
     the window for input and redraw events. Ctrl+C ends iteration, and a
-    terminal failure raises `OSError`. Signal handlers run while the window
-    waits, and exceptions they raise propagate.
+    terminal failure raises `OSError`. Both close the window. Signal handlers
+    run while the window waits, and exceptions they raise propagate.
     Opening a window raises `UnsupportedTerminalError` if the terminal lacks
     usable kitty graphics animation or cannot report its pixel size. A probe
     that times out raises `TimeoutError`.
@@ -276,8 +276,8 @@ class Window:
     is open. `background` is the 0x00RRGGBB color around the canvas, from
     0x000000 to 0xFFFFFF. Values out of range raise `ValueError`.
 
-    Once the window is closed, `next_event` returns None and the other methods
-    and properties raise `ValueError`.
+    Once the window is closed, iteration ends and the other methods and
+    properties raise `ValueError`. Call `next(window, None)` for a single event.
     """
 
     def __new__(
@@ -300,11 +300,6 @@ class Window:
         """Restore the terminal. Calling this again is harmless."""
     def __iter__(self) -> Self: ...
     def __next__(self) -> WindowEvent: ...
-    def next_event(self) -> WindowEvent | None:
-        """Wait for an `Event` variant, or return None once the window has closed.
-
-        Raises `OSError` if the terminal fails, which also closes the window.
-        """
     def waker(self) -> Waker:
         """Return a `Waker` with which other threads can end the window's wait for events.
 
@@ -393,7 +388,7 @@ class Window:
 
 @final
 class Waker:
-    """Wakes a window from another thread, so that its `next_event` returns `Event.Wake`.
+    """Wakes a window from another thread, so that its event loop gets `Event.Wake`.
 
     `Window.waker` makes one, and any number of threads can share it. To pass
     data to the window's thread, put it on a `queue.Queue` before calling
@@ -402,7 +397,7 @@ class Waker:
 
     def __new__(cls, _unconstructible: Never) -> Never: ...
     def wake(self) -> None:
-        """Make the window's `next_event` return `Event.Wake` as soon as it would return input.
+        """Make the window return `Event.Wake` next, as soon as it would return input.
 
         Neither the frame rate limit nor a slow terminal holds the event back.
         It requests no frame: on `Event.Wake`, call `Window.request_redraw` to

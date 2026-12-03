@@ -66,7 +66,7 @@ def handle(event: WindowEvent) -> None:
 def handle_window(window: Window) -> None:
     for event in window:
         handle(event)
-    if event := window.next_event():
+    if event := next(window, None):
         handle(event)
 
 
