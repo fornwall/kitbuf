@@ -26,7 +26,7 @@ the functionality for Rust applications.
 ## Example
 
 With [uv](https://docs.astral.sh/uv/) installed, execute `./matplotlib-example.py`
-to run an example. [Download the script]([Download the script](https://raw.githubusercontent.com/fornwall/kitbuf/main/matplotlib-example.py)).
+to run an example. [Download the script](https://raw.githubusercontent.com/fornwall/kitbuf/main/matplotlib-example.py).
 
 ```python
 #!/usr/bin/env -S uv run --script
