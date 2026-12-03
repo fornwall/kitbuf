@@ -3,12 +3,21 @@ use pyo3::{
     buffer::{ElementType, PyUntypedBuffer},
     exceptions::{PyBufferError, PyValueError},
     prelude::*,
+    types::PyMemoryView,
 };
 
 /// Copy while attached to Python. The exporter can release or reuse its storage
 /// as soon as this returns, including while kitbuf waits for the terminal.
 pub fn copy(pixels: &Bound<'_, PyAny>, window: &mut Window) -> PyResult<()> {
-    let buffer = PyUntypedBuffer::get(pixels)?;
+    let buffer = match PyUntypedBuffer::get(pixels) {
+        Ok(buffer) => buffer,
+        // PyO3 refuses exports without strides, which ctypes arrays leave out.
+        // A memoryview fills them in.
+        Err(error) if error.is_instance_of::<PyBufferError>(pixels.py()) => {
+            PyUntypedBuffer::get(PyMemoryView::from(pixels)?.as_any())?
+        }
+        Err(error) => return Err(error),
+    };
     if !buffer.is_c_contiguous() {
         return Err(PyBufferError::new_err("pixels must be C-contiguous"));
     }

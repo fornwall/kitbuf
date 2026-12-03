@@ -208,6 +208,7 @@ class WindowTests(unittest.TestCase):
             "2D byte rows": memoryview(raw).cast("B", (2, 16)),
             "2D uint32": memoryview(raw).cast("I", (2, 4)),
             "3D native bytes": memoryview(raw).cast("B", (2, 4, 4)),
+            "ctypes array without strides": (ctypes.c_uint32 * 8)(*words),
             "Python buffer exporter": exporter,
         }
         for label, pixels in samples.items():
