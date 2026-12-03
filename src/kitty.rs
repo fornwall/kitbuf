@@ -164,48 +164,41 @@ impl Renderer {
 
         let bands = (height / MIN_BAND_HEIGHT).clamp(1, self.threads.min(MAX_BANDS));
         let band_height = height.div_ceil(bands);
-        let dirty: Vec<(usize, Rect)> = (0..height)
-            .step_by(band_height.max(1))
-            .enumerate()
-            .filter_map(|(band, y)| {
-                let y1 = (y + band_height).min(height);
-                damage(&self.prev, &pixels, width, y, y1).map(|rect| (band, rect))
-            })
-            .collect();
+        let mut dirty = Vec::new();
+        for (band, filter) in self.filters[..bands].iter_mut().enumerate() {
+            let y = band * band_height;
+            if let Some(rect) = damage(&self.prev, &pixels, width, y, (y + band_height).min(height))
+            {
+                dirty.push((rect, filter, Vec::new()));
+            }
+        }
 
-        // A band tends to keep showing the same kind of content, and so to
-        // compress best with the same filter: now and then, try one of the
-        // others in turn, and keep whichever compresses better.
+        // Periodically try another filter and keep the smaller encoding.
         let round = self.frames / COMPARE_EVERY;
         let compare = self.frames.is_multiple_of(COMPARE_EVERY);
         self.frames = self.frames.wrapping_add(1);
-        let (filters, frame) = (self.filters, &pixels);
-        let encode_band = move |(band, rect): (usize, Rect)| {
-            let filter = filters[band];
-            let data = png(frame, width, rect, filter);
+        let encode = |(rect, filter, data): &mut (Rect, &mut u8, Vec<u8>)| {
+            *data = png(&pixels, width, *rect, **filter);
             if compare {
-                let other = (filter + 1 + (round % 2) as u8) % 3;
-                let alternative = png(frame, width, rect, other);
+                let other = (**filter + 1 + (round % 2) as u8) % 3;
+                let alternative = png(&pixels, width, *rect, other);
                 if alternative.len() < data.len() {
-                    return (alternative, other);
+                    **filter = other;
+                    *data = alternative;
                 }
             }
-            (data, filter)
         };
-        let mut encoded = vec![(Vec::new(), NONE); dirty.len()];
-        thread::scope(|s| {
-            // Threads encode all bands but the first, which this thread does.
-            let mut bands = encoded.iter_mut().zip(&dirty);
-            let first = bands.next();
-            for (slot, &band) in bands {
-                s.spawn(move || *slot = encode_band(band));
-            }
-            if let Some((slot, &band)) = first {
-                *slot = encode_band(band);
-            }
-        });
-        for (&(band, rect), (data, filter)) in dirty.iter().zip(encoded) {
-            self.filters[band] = filter;
+        match dirty.as_mut_slice() {
+            [] => {}
+            [only] => encode(only),
+            [first, rest @ ..] => thread::scope(|s| {
+                for band in rest {
+                    s.spawn(|| encode(band));
+                }
+                encode(first);
+            }),
+        }
+        for (rect, _, data) in dirty {
             let keys = format!("a=f,i={id},r=1,x={},y={},f=100,X=1,q=2", rect.x, rect.y);
             command(out, &keys, "a=f,q=2", &data);
         }
@@ -517,6 +510,31 @@ mod tests {
             "A".repeat(2571),
         );
         assert_eq!(String::from_utf8(out).expect("ascii"), expected);
+    }
+
+    #[test]
+    fn dirty_bands_are_sent_in_screen_order() {
+        let layout = Layout {
+            width: 8,
+            height: 192,
+            cols: 2,
+            rows: 3,
+        };
+        let mut renderer = Renderer::new();
+        renderer.threads = 3;
+        let mut pixels = vec![0; layout.width * layout.height];
+        pixels[4] = 1;
+        pixels[130 * layout.width + 2] = 1;
+        let mut out = Vec::new();
+        renderer.frame(pixels, layout, &mut out);
+        let edits: Vec<_> = std::str::from_utf8(&out)
+            .expect("ascii")
+            .split("a=f,")
+            .skip(1)
+            .collect();
+        assert_eq!(edits.len(), 2);
+        assert!(edits[0].contains(",x=4,y=0,"), "first band");
+        assert!(edits[1].contains(",x=2,y=130,"), "third band");
     }
 
     #[test]
