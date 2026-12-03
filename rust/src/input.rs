@@ -1,5 +1,7 @@
 //! Input events and the parser turning terminal bytes into them.
 
+use std::collections::VecDeque;
+
 use crate::sys::TermSize;
 
 /// An event from [`Window::next_event`](crate::Window::next_event).
@@ -126,9 +128,9 @@ pub struct Mods {
 pub struct MouseEvent {
     /// What happened.
     pub kind: MouseKind,
-    /// Horizontal canvas position in pixels (fractional when the canvas is scaled).
+    /// Horizontal canvas position in pixels (fractional when scaled, possibly outside during drags).
     pub x: f32,
-    /// Vertical canvas position in pixels (fractional when the canvas is scaled).
+    /// Vertical canvas position in pixels (fractional when scaled, possibly outside during drags).
     pub y: f32,
     /// Terminal column under the pointer, for use with [`Window::text`](crate::Window::text).
     pub col: i32,
@@ -175,9 +177,9 @@ pub enum Button {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct RawMouse {
     pub kind: MouseKind,
-    /// Position in pixels with pixel mouse reporting (mode 1016), else one based cells.
-    pub x: u32,
-    pub y: u32,
+    /// Zero-based pixel offsets in mode 1016, otherwise one-based cells.
+    pub x: i32,
+    pub y: i32,
     pub mods: Mods,
 }
 
@@ -224,12 +226,12 @@ pub(crate) struct Parser {
 
 impl Parser {
     /// Parses complete events and keeps the unfinished suffix for the next read.
-    pub(crate) fn push(&mut self, bytes: &[u8], out: &mut Vec<Input>) {
+    pub(crate) fn push(&mut self, bytes: &[u8], out: &mut VecDeque<Input>) {
         self.buf.extend_from_slice(bytes);
         let mut rest = self.buf.as_slice();
         while let Some((len, input)) = parse_one(rest) {
             if let Some(input) = input {
-                out.push(input);
+                out.push_back(input);
             }
             rest = &rest[len..];
         }
@@ -237,15 +239,15 @@ impl Parser {
     }
 
     /// After a timeout, a lone escape byte is the escape key.
-    pub(crate) fn flush_escape(&mut self, out: &mut Vec<Input>) {
-        if self.buf == [ESC] {
+    pub(crate) fn flush_escape(&mut self, out: &mut VecDeque<Input>) {
+        if self.lone_escape() {
             self.buf.clear();
-            out.push(key_press(Key::Escape, Mods::default(), None));
+            out.push_back(key_press(Key::Escape, Mods::default(), None));
         }
     }
 
-    pub(crate) const fn has_pending(&self) -> bool {
-        !self.buf.is_empty()
+    pub(crate) fn lone_escape(&self) -> bool {
+        self.buf == [ESC]
     }
 }
 
@@ -361,12 +363,17 @@ fn parse_csi(b: &[u8]) -> Option<Parsed> {
     let prefix = b.get(2).copied().filter(|c| (b'<'..=b'?').contains(c));
     let params_start = 2 + usize::from(prefix.is_some());
     let mut i = params_start;
-    while (0x30..=0x3f).contains(b.get(i)?) {
+    // Pixel mouse drags and releases outside the grid can have signed offsets.
+    while (0x30..=0x3f).contains(b.get(i)?) || (prefix == Some(b'<') && b[i] == b'-') {
         i += 1;
     }
     let params_end = i;
     while (0x20..=0x2f).contains(b.get(i)?) {
         i += 1;
+    }
+    if b[i] == ESC {
+        // An interrupted CSI leaves the next escape sequence intact.
+        return Some((i, None));
     }
     let params = &b[params_start..params_end];
     let intermediates = &b[params_end..i];
@@ -381,7 +388,12 @@ fn csi_input(prefix: Option<u8>, params: &[u8], intermediates: &[u8], fin: u8) -
     let mut params = str::from_utf8(params).ok()?.split(';');
     let mut next = || first_number(params.next()?);
     match (prefix, intermediates, fin) {
-        (Some(b'<'), [], b'M' | b'm') => mouse(next()?, next()?, next()?, fin == b'm'),
+        (Some(b'<'), [], b'M' | b'm') => mouse(
+            next()?,
+            params.next()?.parse().ok()?,
+            params.next()?.parse().ok()?,
+            fin == b'm',
+        ),
         (Some(b'?'), [], b'u') => Some(Input::KeyboardFlags),
         (Some(b'?'), [], b'c') => Some(Input::DeviceAttributes),
         (Some(b'?'), [b'$'], b'y') => Some(Input::Mode {
@@ -447,7 +459,7 @@ fn key_text(field: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-const fn mouse(code: u32, x: u32, y: u32, release: bool) -> Option<Input> {
+const fn mouse(code: u32, x: i32, y: i32, release: bool) -> Option<Input> {
     let mods = Mods {
         shift: code & 4 != 0,
         alt: code & 8 != 0,
@@ -564,6 +576,7 @@ fn kitty_code(code: u32) -> Key {
         57442 | 57448 => Key::Ctrl,
         57443 | 57449 => Key::Alt,
         57444 | 57450 => Key::Super,
+        57344..=63743 => Key::Other(code), // Reserved for functional keys.
         _ => char::from_u32(code)
             .filter(|c| !c.is_control())
             .map_or(Key::Other(code), Key::Char),
@@ -587,13 +600,13 @@ mod tests {
     const CTRL: Mods = Mods { ctrl: true, ..NONE };
     const ALT: Mods = Mods { alt: true, ..NONE };
 
-    fn parse(bytes: &[u8]) -> Vec<Input> {
+    fn parse(bytes: &[u8]) -> VecDeque<Input> {
         let mut parser = Parser::default();
-        let mut split = Vec::new();
+        let mut split = VecDeque::new();
         for byte in bytes.chunks(1) {
             parser.push(byte, &mut split);
         }
-        let mut out = Vec::new();
+        let mut out = VecDeque::new();
         Parser::default().push(bytes, &mut out);
         assert_eq!(split, out, "events are independent of read boundaries");
         out
@@ -611,7 +624,8 @@ mod tests {
                 (Key::Char('a'), NONE, Repeat, Some("A😀")),
             ),
             ("\x1b[57441;2u", (Key::Shift, SHIFT, Press, None)),
-            ("\x1b[A", (Key::Up, NONE, Press, None)),
+            ("\x1b[57361u", (Key::Other(57361), NONE, Press, None)),
+            ("\x1b[1;\x1b[A", (Key::Up, NONE, Press, None)),
             ("\x1b[1;5:2C", (Key::Right, CTRL, Repeat, None)),
             ("\x1b[3~", (Key::Delete, NONE, Press, None)),
             ("\x1b[15;1:3~", (Key::F(5), NONE, Release, None)),
@@ -636,7 +650,7 @@ mod tests {
 
     #[test]
     fn mouse() {
-        let out = parse(b"\x1b[<0;100;200M\x1b[<0;100;200m\x1b[<35;5;6M\x1b[<65;1;1M\x1b[<18;1;1M");
+        let out = parse(b"\x1b[<0;100;200M\x1b[<0;100;200m\x1b[<35;5;6M\x1b[<65;1;1M\x1b[<18;1;1M\x1b[<0;-7;-11m");
         let events: Vec<_> = out
             .iter()
             .map(|i| match i {
@@ -652,6 +666,7 @@ mod tests {
                 (MouseKind::Move, 5, 6, NONE),
                 (MouseKind::Scroll { dx: 0.0, dy: 1.0 }, 1, 1, NONE),
                 (MouseKind::Press(Button::Right), 1, 1, CTRL),
+                (MouseKind::Release(Button::Left), -7, -11, NONE),
             ]
         );
     }
@@ -692,11 +707,11 @@ mod tests {
     #[test]
     fn lone_escape_waits_for_timeout() {
         let mut parser = Parser::default();
-        let mut out = Vec::new();
+        let mut out = VecDeque::new();
         parser.push(&[ESC], &mut out);
         assert!(out.is_empty(), "escape may start a sequence");
         parser.flush_escape(&mut out);
         assert_eq!(out, [key_press(Key::Escape, NONE, None)]);
-        assert!(!parser.has_pending(), "flushing consumes the escape");
+        assert!(!parser.lone_escape(), "flushing consumes the escape");
     }
 }

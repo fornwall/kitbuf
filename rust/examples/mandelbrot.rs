@@ -378,6 +378,7 @@ fn main() -> std::io::Result<()> {
                 (explorer.size, explorer.moved) = ((width, height), true);
             }
             Event::Dialog { ok: true } => break,
+            Event::Focus(false) | Event::Dialog { ok: false } => explorer.drag = None,
             Event::Redraw => {
                 let now = Instant::now();
                 let dt = last.map_or(0.0, |last: Instant| {

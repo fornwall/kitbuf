@@ -31,22 +31,32 @@ pub(crate) struct TermSize {
 }
 
 impl TermSize {
-    pub(crate) const fn is_empty(self) -> bool {
-        self.cols == 0 || self.rows == 0 || self.width_px == 0 || self.height_px == 0
+    /// Fits a terminal report to its whole-cell grid, using the last known
+    /// cell size when the kernel only reports rows and columns.
+    pub(crate) fn grid(mut self, (w, h): (u16, u16)) -> Option<Self> {
+        if self.cols == 0 || self.rows == 0 {
+            return None;
+        }
+        let extent = |pixels: u16, cells: u16, fallback| {
+            let cell = if pixels == 0 {
+                fallback
+            } else {
+                (pixels / cells).max(1)
+            };
+            cells.saturating_mul(cell)
+        };
+        self.width_px = extent(self.width_px, self.cols, w);
+        self.height_px = extent(self.height_px, self.rows, h);
+        (self.width_px > 0 && self.height_px > 0).then_some(self)
     }
 
-    /// Whole terminal pixels per cell, excluding any padding around the grid.
-    pub(crate) fn cell_size(self) -> (u16, u16) {
-        (
-            (self.width_px / self.cols).max(1),
-            (self.height_px / self.rows).max(1),
-        )
+    pub(crate) const fn cell_size(self) -> (u16, u16) {
+        (self.width_px / self.cols, self.height_px / self.rows)
     }
 
     pub(crate) fn canvas_size(self, scale: u32) -> (usize, usize) {
-        let (w, h) = self.cell_size();
         let scaled = |pixels: u16| (u32::from(pixels) / scale).max(1) as usize;
-        (scaled(w * self.cols), scaled(h * self.rows))
+        (scaled(self.width_px), scaled(self.height_px))
     }
 }
 
@@ -174,7 +184,9 @@ fn wait_fd(fd: RawFd, interest: Interest, timeout: Duration) -> io::Result<bool>
         },
         revents: 0,
     };
-    let ms = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+    // Rounding down would busy-poll for the last fraction of every frame.
+    let ms =
+        libc::c_int::try_from(timeout.as_nanos().div_ceil(1_000_000)).unwrap_or(libc::c_int::MAX);
     // SAFETY: `fds` is a single valid pollfd.
     let ret = unsafe { libc::poll(&raw mut fds, 1, ms) };
     check(ret)?;

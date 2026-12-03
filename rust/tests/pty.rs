@@ -24,7 +24,8 @@ const CHILD_ENV: &str = "KITBUF_TEST_CHILD";
 /// The request kitbuf sends after each frame.
 const FRAME_END: &[u8] = b"\x1b[5n";
 /// Requests the fake terminal answers, besides kitty graphics commands.
-const REPLIES: [(&[u8], &[u8]); 5] = [
+type Replies = [(&'static [u8], &'static [u8]); 5];
+const REPLIES: Replies = [
     // Kitty keyboard protocol flags.
     (b"\x1b[?u", b"\x1b[?0u"),
     (b"\x1b[?1016$p", b"\x1b[?1016;2$y"),
@@ -53,12 +54,61 @@ fn continuous_window_keeps_drawing() {
 }
 
 #[test]
+fn startup_and_batched_input_are_dispatched_in_order() {
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let mut window = Window::builder()
+            .continuous(false)
+            .open()
+            .expect("open window");
+        let key = Key::Char('a');
+        for down in [true, false] {
+            assert!(
+                matches!(window.next_event(), Some(Event::Key(k)) if k.key == key),
+                "expected key during startup"
+            );
+            assert_eq!(window.is_key_down(key), down, "key state at this event");
+        }
+        window.dialog("Continue?");
+        assert_eq!(window.next_event(), Some(Event::Dialog { ok: true }));
+        for (width, height) in [(450, 322), (350, 322)] {
+            assert_eq!(window.next_event(), Some(Event::Resize { width, height }));
+            assert_eq!(window.size(), (width, height));
+        }
+        for position in [(0.0, 0.0, 0, 0), (-2.0, 325.0, 0, 27)] {
+            let Some(Event::Mouse(mouse)) = window.next_event() else {
+                panic!("expected mouse event");
+            };
+            assert_eq!((mouse.x, mouse.y, mouse.col, mouse.row), position);
+        }
+        assert_eq!(window.next_event(), Some(Event::Redraw));
+        window.present().expect("draw after answering dialog");
+        while window.next_event().is_some() {}
+        return;
+    }
+    let mut replies = REPLIES;
+    // The press precedes the capability sentinel. Release and 'y' share its read.
+    // The following resizes omit pixel dimensions for one axis, then both.
+    replies[3].1 =
+        b"\x1b[97u\x1b[?62;22c\x1b[97;1:3u\x1b[121u\x1b[48;28;90;644;0t\x1b[48;28;70;0;0t\x1b[<0;0;0M\x1b[<0;-4;650m";
+    let mut term =
+        FakeTerminal::start_with("startup_and_batched_input_are_dispatched_in_order", replies);
+    term.close();
+}
+
+#[test]
 fn idle_window_waits_for_input() {
     if std::env::var_os(CHILD_ENV).is_some() {
         show_window(false);
         return;
     }
-    let mut term = FakeTerminal::start("idle_window_waits_for_input");
+    let mut replies = REPLIES;
+    replies[0].1 = b""; // Legacy keyboard.
+    replies[1].1 = b""; // Mouse coordinates in cells.
+    let mut term = FakeTerminal::start_with("idle_window_waits_for_input", replies);
+    assert!(
+        !term.wrote(0, b"\x1b[?1016h"),
+        "keep the negotiated mouse format"
+    );
 
     // Without input, the first frame is the only one.
     term.run_for(Duration::from_secs(1));
@@ -66,12 +116,14 @@ fn idle_window_waits_for_input() {
 
     // A key press asks for one more. The child checks that it used no CPU
     // time to speak of while it waited.
-    term.pty
-        .write_all(b"\x1b[97u")
-        .expect("a key press is written");
+    term.pty.write_all(b"a").expect("a key press is written");
     term.run_for(Duration::from_secs(1));
     assert_eq!(term.frames, 2, "frames after a key press:\n{}", term.tail());
     term.close();
+    assert!(
+        !term.wrote(0, b"\x1b[<u"),
+        "only pop keyboard flags after a push"
+    );
 }
 
 #[test]
@@ -267,6 +319,7 @@ fn cpu_time() -> Duration {
 struct FakeTerminal {
     child: Child,
     pty: File,
+    replies: Replies,
     ack_frames: bool,
     held_modes: Option<Vec<&'static [u8]>>,
     /// A recovery query held back by the test.
@@ -282,6 +335,10 @@ struct FakeTerminal {
 impl FakeTerminal {
     /// Starts the child process, which runs the test with this name.
     fn start(test: &str) -> Self {
+        Self::start_with(test, REPLIES)
+    }
+
+    fn start_with(test: &str, replies: Replies) -> Self {
         let mut size = libc::winsize {
             ws_row: 24,
             ws_col: 80,
@@ -335,6 +392,7 @@ impl FakeTerminal {
         let mut term = Self {
             child,
             pty,
+            replies,
             ack_frames: true,
             held_modes: None,
             probe: None,
@@ -403,7 +461,7 @@ impl FakeTerminal {
             }
             self.written.push(byte);
             let seq = &self.written[self.escape_start..];
-            if let Some(&(request, answer)) = REPLIES.iter().find(|(r, _)| *r == seq) {
+            if let Some(&(request, answer)) = self.replies.iter().find(|(r, _)| *r == seq) {
                 self.frames += usize::from(request == FRAME_END);
                 if request.ends_with(b"$p")
                     && let Some(held) = &mut self.held_modes

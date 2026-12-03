@@ -36,7 +36,7 @@ const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
 const SYNC_END: &[u8] = b"\x1b[?2026l";
 
 /// Restores terminal modes and leaves the alternate screen.
-const TEARDOWN: &[u8] = b"\x1b[<u\x1b[?2048l\x1b[?1004l\x1b[?1016l\x1b[?1006l\x1b[?1003l\
+const TEARDOWN: &[u8] = b"\x1b[?2048l\x1b[?1004l\x1b[?1016l\x1b[?1006l\x1b[?1003l\
 \x1b]111\x1b\\\x1b[0m\x1b[2J\x1b[?7h\x1b[?25h\x1b[?1049l";
 
 /// Options for opening a [`Window`], created by [`Window::builder`].
@@ -198,10 +198,10 @@ struct Term {
     overlay: Overlay,
     last_layout: Option<Layout>,
     parser: Parser,
-    pending: Vec<Input>,
+    pending: VecDeque<Input>,
     pixel_mouse: bool,
     key_releases: bool,
-    poll_size: bool,
+    next_size_poll: Option<Instant>,
     /// Frames sent but not yet acknowledged by the terminal.
     in_flight: usize,
     /// Tag for recovery queries issued after the most recently submitted frame.
@@ -452,7 +452,9 @@ impl Window {
     /// When the next frame is due, if one is wanted and the terminal has room for it.
     fn redraw_due(&self) -> Option<Instant> {
         let ready = match &self.output {
-            Output::Terminal(term) => (self.continuous || self.redraw) && term.has_room(),
+            Output::Terminal(term) => {
+                (self.continuous || self.redraw) && term.has_room() && term.pending.is_empty()
+            }
             Output::Snapshot { .. } => true,
         };
         ready.then_some(self.next_frame)
@@ -465,13 +467,14 @@ impl Window {
             thread::sleep(timeout);
             return Ok(());
         };
-        term.wait_input(timeout)
-            .inspect_err(|_| self.open = false)?;
         if term.pending.is_empty() {
-            return Ok(());
+            term.wait_input(timeout)
+                .inspect_err(|_| self.open = false)?;
         }
-        let (key_releases, pixel_mouse) = (term.key_releases, term.pixel_mouse);
-        for input in std::mem::take(&mut term.pending) {
+        // Dispatch one input at a time so the application can respond to it
+        // (for example, open a dialog) before the next input in the same read.
+        if let Some(input) = term.pending.pop_front() {
+            let (key_releases, pixel_mouse) = (term.key_releases, term.pixel_mouse);
             self.handle(input, key_releases, pixel_mouse);
         }
         Ok(())
@@ -524,15 +527,15 @@ impl Window {
     }
 
     fn map_mouse(&self, raw: RawMouse, pixel_mouse: bool) -> MouseEvent {
-        let axis = |raw: u32, cells: u16, cell_size: u16, canvas: usize| {
+        let axis = |raw: i32, cells: u16, cell_size: u16, canvas: usize| {
             let cell = f32::from(cell_size);
             let px = if pixel_mouse {
                 raw as f32
             } else {
-                (raw.saturating_sub(1) as f32 + 0.5) * cell
+                ((raw.max(1) - 1) as f32 + 0.5) * cell
             };
             let pos = px * canvas as f32 / (f32::from(cells) * cell);
-            (pos, ((px / cell) as i32).min(i32::from(cells) - 1))
+            (pos, ((px / cell) as i32).clamp(0, i32::from(cells) - 1))
         };
         let (w, h) = self.size.cell_size();
         let (x, col) = axis(raw.x, self.size.cols, w, self.width);
@@ -548,7 +551,10 @@ impl Window {
     }
 
     fn resize(&mut self, size: TermSize) {
-        if size == self.size || size.is_empty() {
+        let Some(size) = size.grid(self.size.cell_size()) else {
+            return;
+        };
+        if size == self.size {
             return;
         }
         if let Output::Terminal(term) = &mut self.output
@@ -631,10 +637,10 @@ impl Term {
             overlay: Overlay::default(),
             last_layout: None,
             parser: Parser::default(),
-            pending: Vec::new(),
+            pending: VecDeque::new(),
             pixel_mouse: false,
             key_releases: false,
-            poll_size: false,
+            next_size_poll: None,
             in_flight: 0,
             frame_id: 0,
             probe_at: Instant::now(),
@@ -672,32 +678,27 @@ impl Term {
         }
         term.pixel_mouse = probe.pixel_mouse.unwrap_or(false);
         term.key_releases = probe.keyboard;
-        term.poll_size = !probe.resize_reports.unwrap_or(false);
-
-        let mut size = term.tty.size()?;
-        if size.width_px == 0 || size.height_px == 0 {
-            let (w, h) = probe.cell;
-            size.width_px = size.cols.saturating_mul(w);
-            size.height_px = size.rows.saturating_mul(h);
+        if !probe.resize_reports.unwrap_or(false) {
+            term.next_size_poll = Some(Instant::now() + SIZE_POLL);
         }
-        if size.is_empty() {
-            return Err(io::Error::new(
+
+        let size = term.tty.size()?.grid(probe.cell).ok_or_else(|| {
+            io::Error::new(
                 io::ErrorKind::Unsupported,
                 "the terminal does not report its size in pixels",
-            ));
-        }
+            )
+        })?;
 
         term.overlay.reset(size.cols, size.rows);
         let [_, r, g, b] = background.to_be_bytes();
         // Keyboard flags 1 + 2 + 8 + 16: disambiguate, releases, all keys as escapes, text.
         let keyboard = if probe.keyboard { "\x1b[>27u" } else { "" };
+        let pixel_mouse = if term.pixel_mouse { "\x1b[?1016h" } else { "" };
         let setup = format!(
             "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b]11;rgb:{r:02x}/{g:02x}/{b:02x}\x1b\\\x1b[2J\
-             \x1b[?1003h\x1b[?1006h\x1b[?1016h\x1b[?1004h\x1b[?2048h{keyboard}"
+             \x1b[?1003h\x1b[?1006h{pixel_mouse}\x1b[?1004h\x1b[?2048h{keyboard}"
         );
         let file = term.tty.file().try_clone()?;
-        term.tty
-            .write_until(setup.as_bytes(), Instant::now() + QUERY_TIMEOUT)?;
         let queue = Arc::clone(&term.queue);
         let pace_uploads = probe.pixel_mouse.is_some() && probe.resize_reports.is_some();
         term.writer = Some(
@@ -705,6 +706,9 @@ impl Term {
                 .name("kitbuf-writer".into())
                 .spawn(move || writer(&file, &queue, pace_uploads))?,
         );
+        term.tty
+            .write_until(setup.as_bytes(), Instant::now() + QUERY_TIMEOUT)
+            .inspect_err(|_| term.close())?;
         Ok((term, size))
     }
 
@@ -714,6 +718,7 @@ impl Term {
         kitty::probe(&mut out);
         out.extend_from_slice(b"\x1b[?u\x1b[?1016$p\x1b[?2048$p\x1b[16t\x1b[>0q");
         let mut probe = Probe::default();
+        let mut user_input = VecDeque::new();
         self.query(out, QUERY_TIMEOUT, |input| match input {
             Input::Graphics {
                 id: kitty::PROBE_ID,
@@ -721,15 +726,18 @@ impl Term {
             } => probe.graphics.push(message),
             Input::KeyboardFlags => probe.keyboard = true,
             Input::Mode { mode: 1016, status } => {
-                probe.pixel_mouse = Some(matches!(status, 1 | 2));
+                probe.pixel_mouse = Some(matches!(status, 1..=3));
             }
             Input::Mode { mode: 2048, status } => {
-                probe.resize_reports = Some(matches!(status, 1 | 2));
+                probe.resize_reports = Some(matches!(status, 1..=3));
             }
             Input::CellSize { width, height } => probe.cell = (width, height),
             Input::Version(version) => probe.version = Some(version),
+            Input::Key(_) | Input::Mouse(_) | Input::Focus(_) => user_input.push_back(input),
             _ => {}
         })?;
+        user_input.append(&mut self.pending);
+        self.pending = user_input;
         Ok(probe)
     }
 
@@ -753,7 +761,7 @@ impl Term {
                 ));
             }
             self.read(left)?;
-            for input in self.pending.drain(..) {
+            while let Some(input) = self.pending.pop_front() {
                 if matches!(input, Input::DeviceAttributes) {
                     return Ok(());
                 }
@@ -790,11 +798,11 @@ impl Term {
             }
             timeout = timeout.min(self.probe_at - now);
         }
-        if self.poll_size {
-            timeout = timeout.min(SIZE_POLL);
+        if let Some(next) = self.next_size_poll {
+            timeout = timeout.min(next.saturating_duration_since(Instant::now()));
         }
         self.read(timeout)?;
-        if !self.key_releases && self.parser.has_pending() {
+        if !self.key_releases && self.parser.lone_escape() {
             // In legacy mode a lone ESC may be a key. With the kitty keyboard
             // protocol even the Escape key has an unambiguous CSI encoding.
             self.read(ESCAPE_TIMEOUT)?;
@@ -818,8 +826,11 @@ impl Term {
             }
             false
         });
-        if self.poll_size {
-            self.pending.push(Input::Resize(self.tty.size()?));
+        if let Some(next) = &mut self.next_size_poll
+            && Instant::now() >= *next
+        {
+            self.pending.push_back(Input::Resize(self.tty.size()?));
+            *next = Instant::now() + SIZE_POLL;
         }
         Ok(())
     }
@@ -898,6 +909,9 @@ impl Term {
         out.extend_from_slice(SYNC_END);
         // A delete command also cancels a chunked upload.
         kitty::delete_canvas(&mut out);
+        if self.key_releases {
+            out.extend_from_slice(b"\x1b[<u");
+        }
         out.extend_from_slice(TEARDOWN);
         self.query(out, CLOSE_TIMEOUT, |_| {}).ok();
     }
