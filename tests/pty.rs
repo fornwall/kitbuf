@@ -108,7 +108,11 @@ fn quit_with_a_full_output_queue() {
             // SAFETY: tcgetattr initializes attrs on success. stdin is the tty.
             assert_eq!(unsafe { libc::tcgetattr(0, attrs.as_mut_ptr()) }, 0);
             // SAFETY: tcgetattr succeeded.
-            unsafe { attrs.assume_init() }.c_lflag
+            let flags = unsafe { attrs.assume_init() }.c_lflag;
+            // Darwin sets PENDIN when restoring canonical input with TCSANOW.
+            #[cfg(target_os = "macos")]
+            let flags = flags & !libc::PENDIN;
+            flags
         };
         let saved = flags();
         let mut window = Window::builder().max_fps(0).open().expect("open window");
@@ -124,7 +128,11 @@ fn quit_with_a_full_output_queue() {
         );
         drop(window);
         assert_eq!(flags(), saved, "restored local tty modes");
-        // The test runner would print the result to the already full tty.
+        // This child owns the tty session. On macOS the kernel drains its
+        // output on process exit, even after kitbuf has finished closing.
+        // SAFETY: stdin is the test tty and kitbuf has released it.
+        assert_eq!(unsafe { libc::tcflush(0, libc::TCOFLUSH) }, 0);
+        // Exit without adding test-runner output to the tty.
         std::process::exit(0);
     }
     let mut term = FakeTerminal::start("quit_with_a_full_output_queue");
@@ -461,6 +469,9 @@ impl Drop for FakeTerminal {
     /// Stops the child if a failed check left it running.
     fn drop(&mut self) {
         self.child.kill().ok();
+        // A killed macOS session leader can wait for unread output on exit.
+        let mut buf = [0; 4096];
+        while let Ok(1..) = self.pty.read(&mut buf) {}
         self.child.wait().ok();
     }
 }
