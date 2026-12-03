@@ -264,6 +264,7 @@ impl FakeTerminal {
     /// Closes the window with ctrl+c, and checks that the child exits and
     /// restores the terminal.
     fn close(&mut self) {
+        let start = self.written.len();
         // Ctrl+c in the kitty keyboard protocol.
         self.pty
             .write_all(b"\x1b[99;5u")
@@ -279,15 +280,13 @@ impl FakeTerminal {
             "the child failed ({status}):\n{}",
             self.tail()
         );
+        let teardown = &self.written[start..];
+        let contains = |bytes: &[u8]| teardown.windows(bytes.len()).any(|w| w == bytes);
         assert!(
-            self.contains(b"a=d,d=I") && self.contains(b"\x1b[?1049l"),
+            contains(b"a=d,d=I") && contains(b"\x1b[?1049l"),
             "the image was not deleted or the alternate screen not left:\n{}",
             self.tail()
         );
-    }
-
-    fn contains(&self, bytes: &[u8]) -> bool {
-        self.written.windows(bytes.len()).any(|w| w == bytes)
     }
 
     /// The end of what the child wrote, which includes any panic message.

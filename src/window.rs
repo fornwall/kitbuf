@@ -26,8 +26,6 @@ const SIZE_POLL: Duration = Duration::from_millis(250);
 /// How long to wait for the rest of an escape sequence before taking the
 /// escape byte as the escape key.
 const ESCAPE_TIMEOUT: Duration = Duration::from_millis(20);
-/// Kitty keyboard flags: disambiguate, report releases, all keys as escapes, text.
-const KEYBOARD_FLAGS: u8 = 1 | 2 | 8 | 16;
 
 /// Leaves the terminal as it was found, then requests the device attributes,
 /// which the terminal answers after any replies still on their way.
@@ -637,30 +635,24 @@ impl Term {
             writer: None,
         };
         let probe = term.probe()?;
-        let unsupported = |what: &str, reply: Option<&String>| {
+        let mut replies = probe.graphics.iter();
+        for what in ["the kitty graphics protocol", "kitty graphics animation"] {
+            let reply = replies.next().map(String::as_str);
+            if reply == Some("OK") {
+                continue;
+            }
             let reply = reply.map_or_else(String::new, |r| format!(" (it replied {r:?})"));
             let tmux = if std::env::var_os("TMUX").is_some() {
                 "; tmux is not supported"
             } else {
                 ""
             };
-            io::Error::new(
+            return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 format!(
                     "this terminal does not support {what}{reply}, which kitbuf needs (Ghostty 1.4+ and kitty 0.49+ do){tmux}"
                 ),
-            )
-        };
-        match probe.graphics.as_slice() {
-            [] => return Err(unsupported("the kitty graphics protocol", None)),
-            [ok, ..] if ok != "OK" => {
-                return Err(unsupported("the kitty graphics protocol", Some(ok)));
-            }
-            [_] => return Err(unsupported("kitty graphics animation", None)),
-            [_, ok, ..] if ok != "OK" => {
-                return Err(unsupported("kitty graphics animation", Some(ok)));
-            }
-            _ => {}
+            ));
         }
         if let Some(version) = probe.version.as_deref().and_then(kitty_before_0_49) {
             return Err(io::Error::new(
@@ -688,16 +680,9 @@ impl Term {
             ));
         }
 
-        let [r, g, b] = [
-            background >> 16 & 0xff,
-            background >> 8 & 0xff,
-            background & 0xff,
-        ];
-        let keyboard = if probe.keyboard {
-            format!("\x1b[>{KEYBOARD_FLAGS}u")
-        } else {
-            String::new()
-        };
+        let [_, r, g, b] = background.to_be_bytes();
+        // Keyboard flags 1 + 2 + 8 + 16: disambiguate, releases, all keys as escapes, text.
+        let keyboard = if probe.keyboard { "\x1b[>27u" } else { "" };
         let setup = format!(
             "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b]11;rgb:{r:02x}/{g:02x}/{b:02x}\x1b\\\x1b[2J\
              \x1b[?1003h\x1b[?1006h\x1b[?1016h\x1b[?1004h\x1b[?2048h{keyboard}"
