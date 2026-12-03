@@ -4,11 +4,14 @@ from typing import Literal, Never, Self, final
 
 from typing_extensions import disjoint_base
 
-__all__ = ["Event", "Mods", "Window", "rgb"]
+__all__ = ["Event", "Mods", "UnsupportedTerminalError", "Window", "rgb"]
 
 type _KeyState = Literal["press", "repeat", "release"]
 type _MouseKind = Literal["press", "release", "move", "scroll"]
 type _Button = Literal["left", "middle", "right", "back", "forward"]
+
+class UnsupportedTerminalError(OSError):
+    """The terminal lacks a capability required to open a kitbuf window."""
 
 def rgb(r: int, g: int, b: int) -> int:
     """Pack red, green and blue components (each 0–255) into a 0x00RRGGBB pixel."""
@@ -157,7 +160,9 @@ class Window:
 
     Use `with Window(...) as window` to restore the terminal on exit. Iterate over
     the window for input and redraw events. Ctrl+C ends iteration. Opening a
-    window requires a terminal with support for kitty graphics animation.
+    window raises `UnsupportedTerminalError` if the terminal lacks usable kitty
+    graphics animation or cannot report its pixel size. A probe that times out
+    raises `TimeoutError`.
 
     `scale` is the canvas pixel size in terminal pixels. Larger values reduce the
     number of pixels to draw. `max_fps` limits the frame rate (0 removes the

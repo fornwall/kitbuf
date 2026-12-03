@@ -7,3 +7,5 @@
 ::: kitbuf.Event
 
 ::: kitbuf.Mods
+
+::: kitbuf.UnsupportedTerminalError

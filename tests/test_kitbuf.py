@@ -1,11 +1,14 @@
 import ctypes
 import os
 import struct
+import subprocess
+import sys
 import unittest
 from array import array
 from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from textwrap import dedent
 from unittest.mock import patch
 
 import kitbuf
@@ -16,6 +19,33 @@ class PackageTests(unittest.TestCase):
         package = files(kitbuf)
         self.assertTrue(package.joinpath("py.typed").is_file())
         self.assertTrue(package.joinpath("__init__.pyi").is_file())
+
+    def test_unsupported_terminal(self):
+        self.assertTrue(issubclass(kitbuf.UnsupportedTerminalError, OSError))
+        # Give the child its own tty. Answer device attributes but ignore graphics.
+        probe = dedent(r"""
+            import fcntl, os, pty, termios, tty
+            import kitbuf
+
+            os.environ.pop("KITBUF_SNAPSHOT", None)
+            master, slave = pty.openpty()
+            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+            tty.setraw(slave)
+            os.write(master, b"\x1b[?1;2c")
+            try:
+                kitbuf.Window()
+            except kitbuf.UnsupportedTerminalError as error:
+                print(error)
+        """)
+        result = subprocess.run(
+            [sys.executable, "-Ic", probe],
+            start_new_session=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("does not support the kitty graphics protocol", result.stdout)
 
 
 class WindowTests(unittest.TestCase):

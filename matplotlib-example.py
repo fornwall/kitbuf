@@ -15,6 +15,11 @@ from matplotlib.widgets import Button, Slider
 
 from kitbuf import Event, Window
 
+try:
+    from kitbuf import UnsupportedTerminalError
+except ImportError:  # The published 0.6.0 wheel reports startup failures as OSError.
+    UnsupportedTerminalError = OSError
+
 BACKGROUND = 0x080F21
 FOREGROUND = "#dcf4ff"
 MUTED = "#aabbd0"
@@ -135,8 +140,13 @@ class WaveDemo:
 
 
 def main():
-    demo = WaveDemo()
-    with Window(scale=1, max_fps=30, background=BACKGROUND) as window:
+    try:
+        window = Window(scale=1, max_fps=30, background=BACKGROUND)
+    except UnsupportedTerminalError as error:
+        raise SystemExit(str(error)) from None
+
+    with window:
+        demo = WaveDemo()
         previous = monotonic()
         for event in window:
             now = monotonic()

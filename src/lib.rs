@@ -4,7 +4,17 @@ mod pixels;
 
 use events::{Event, Mods};
 use kitbuf_core::{Text, Window as NativeWindow};
-use pyo3::{exceptions::PyValueError, prelude::*};
+use pyo3::{
+    exceptions::{PyOSError, PyValueError},
+    prelude::*,
+};
+
+pyo3::create_exception!(
+    kitbuf,
+    UnsupportedTerminalError,
+    PyOSError,
+    "The terminal lacks a capability required to open a kitbuf window."
+);
 
 /// A full-screen terminal canvas. Use as a context manager to close it on exit.
 #[pyclass(module = "kitbuf")]
@@ -44,8 +54,15 @@ impl Window {
             .continuous(continuous)
             .show_fps(show_fps)
             .background(background);
+        let window = py.detach(|| builder.open()).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::Unsupported {
+                UnsupportedTerminalError::new_err(error.to_string())
+            } else {
+                PyErr::from(error)
+            }
+        })?;
         Ok(Self {
-            inner: Some(py.detach(|| builder.open())?),
+            inner: Some(window),
         })
     }
 
@@ -206,6 +223,10 @@ fn rgb(r: u8, g: u8, b: u8) -> u32 {
 
 #[pymodule]
 fn _kitbuf(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add(
+        "UnsupportedTerminalError",
+        m.py().get_type::<UnsupportedTerminalError>(),
+    )?;
     m.add_class::<Window>()?;
     m.add_class::<Event>()?;
     m.add_class::<Mods>()?;

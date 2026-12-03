@@ -11,7 +11,8 @@ text overlays, and an OK / Cancel dialog. It uses the terminal's input and outpu
 streams, so it works over SSH.
 
 Unix only. Requires a terminal with kitty graphics animation support, such as Ghostty,
-kitty or Rex. Opening a window in an unsupported terminal raises an error.
+kitty or Rex. Opening a window in an unsupported terminal raises
+`kitbuf.UnsupportedTerminalError`, a subclass of `OSError`.
 
 Wheels are available for standard CPython 3.13+ and free-threaded CPython 3.14+ on
 Linux (x86-64 and AArch64) and macOS (Apple Silicon).
@@ -50,6 +51,11 @@ from matplotlib.figure import Figure
 from matplotlib.widgets import Button, Slider
 
 from kitbuf import Event, Window
+
+try:
+    from kitbuf import UnsupportedTerminalError
+except ImportError:  # The published 0.6.0 wheel reports startup failures as OSError.
+    UnsupportedTerminalError = OSError
 
 BACKGROUND = 0x080F21
 FOREGROUND = "#dcf4ff"
@@ -171,8 +177,13 @@ class WaveDemo:
 
 
 def main():
-    demo = WaveDemo()
-    with Window(scale=1, max_fps=30, background=BACKGROUND) as window:
+    try:
+        window = Window(scale=1, max_fps=30, background=BACKGROUND)
+    except UnsupportedTerminalError as error:
+        raise SystemExit(str(error)) from None
+
+    with window:
+        demo = WaveDemo()
         previous = monotonic()
         for event in window:
             now = monotonic()
