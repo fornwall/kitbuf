@@ -3,8 +3,8 @@
 # to publish a copy of the Python guide for each new release tag.
 #
 # To preview locally from the repository root in a virtual environment:
-#   python -m pip install -r python/docs-requirements.txt
-#   python -m mkdocs serve -f python/mkdocs.yml
+#   python -m pip install -r docs-requirements.txt
+#   python -m mkdocs serve
 version: 2
 
 build:
@@ -14,8 +14,8 @@ build:
 
 python:
   install:
-    - requirements: python/docs-requirements.txt
+    - requirements: docs-requirements.txt
 
 mkdocs:
-  configuration: python/mkdocs.yml
+  configuration: mkdocs.yml
   fail_on_warning: true

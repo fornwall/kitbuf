@@ -1,6 +1,5 @@
 /target
 /.venv/
-/python/.venv/
-/python/dist/
-/python/src/kitbuf/*.so
+/dist/
+/src/kitbuf/*.so
 __pycache__/

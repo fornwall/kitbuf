@@ -41,6 +41,11 @@ jobs:
       - name: Check formatting
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
+      - name: Check and run the README example with its published dependencies
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install uv==0.13.12
+          uv run --no-project --with pillow .github/scripts/check_matplotlib_example.py
       # .cargo/config.toml turns warnings into errors.
       - name: Lint
         run: cargo clippy --locked --workspace --all-targets
@@ -86,7 +91,6 @@ jobs:
           rust-toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
-          working-directory: python
           args: --release --locked --interpreter python3.11 --out dist ${{ matrix.sdist }}
       - name: Build the CPython 3.14t and 3.15+ wheels
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
@@ -95,7 +99,6 @@ jobs:
           rust-toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
-          working-directory: python
           args: --release --locked --interpreter python3.14t python3.15t --out dist
       - name: Test installed wheels on standard and free-threaded CPython
         shell: bash
@@ -103,11 +106,11 @@ jobs:
           for version in 3.11 3.14t 3.15t 3.15; do
             venv="$RUNNER_TEMP/kitbuf-$version"
             "python$version" -m venv "$venv"
-            "$venv/bin/python" -m pip install --no-index --no-deps --only-binary=:all: --find-links python/dist kitbuf
+            "$venv/bin/python" -m pip install --no-index --no-deps --only-binary=:all: --find-links dist kitbuf
             if [[ "$version" == *t ]]; then
               "$venv/bin/python" -I -c 'import kitbuf, sys; assert not sys._is_gil_enabled()'
             fi
-            "$venv/bin/python" -I -m unittest discover -s python/tests -v
+            "$venv/bin/python" -I -m unittest discover -s tests -v
           done
       - name: Check the installed Python types with ty and Pyrefly
         if: matrix.target == 'x86_64-unknown-linux-gnu'
@@ -115,14 +118,14 @@ jobs:
         run: |
           bin="$RUNNER_TEMP/kitbuf-3.11/bin"
           "$bin/python" -m pip install ty==1.0.0 pyrefly==1.5.2
-          cp "$GITHUB_WORKSPACE/python/tests/typing_api.py" .
+          cp "$GITHUB_WORKSPACE/tests/typing_api.py" .
           "$bin/ty" check --python "$bin/python" --error unused-ignore-comment typing_api.py
           "$bin/pyrefly" check --preset strict --python-interpreter-path "$bin/python" --error unused-ignore typing_api.py
       - name: Upload tested distributions
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-${{ matrix.target }}
-          path: python/dist/
+          path: dist/
           if-no-files-found: error
 
   publish-pypi:
