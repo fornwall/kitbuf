@@ -27,11 +27,11 @@ the functionality for Rust applications.
 
 ![Launching the demo in kitty and dragging the Frequency and Harmonic sliders as the waves move.](https://raw.githubusercontent.com/fornwall/kitbuf/main/docs/harmonic-playground.gif)
 
-Run `./matplotlib-example.py` with [uv](https://docs.astral.sh/uv/) to see a
-fundamental wave, its second harmonic, and their sum. Drag the sliders to
-change the waves, or scroll over the plot to adjust the frequency. Press Space
-to pause, R to reset, and Q or Escape to quit.
+Run `./matplotlib-example.py` with [uv](https://docs.astral.sh/uv/) installed to
+see an interactive demo.
+
 [Download the script](https://raw.githubusercontent.com/fornwall/kitbuf/main/matplotlib-example.py)
+or inspect it below:
 
 ```python
 #!/usr/bin/env -S uv run --script
