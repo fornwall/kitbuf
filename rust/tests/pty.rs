@@ -678,8 +678,7 @@ impl FakeTerminal {
         let mut command = Command::new(std::env::current_exe().expect("the test has a path"));
         command
             .args([test, "--exact", "--nocapture"])
-            .env(CHILD_ENV, "1")
-            .env_remove("KITBUF_SNAPSHOT");
+            .env(CHILD_ENV, "1");
         // SAFETY: login_tty makes the pseudo-terminal the child's controlling
         // terminal and standard streams with system calls only (setsid, ioctl,
         // dup2 and close), and the signal mask functions are async-signal-safe,

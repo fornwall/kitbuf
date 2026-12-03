@@ -3,7 +3,6 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -87,7 +86,7 @@ impl Default for WindowOptions {
 /// restores the terminal.
 #[derive(Debug)]
 pub struct Window {
-    output: Output,
+    term: Term,
     /// Ends waits for input when a [`Waker`] wakes the window.
     wake: Arc<Wake>,
     /// False once closed by ctrl+c or a failing terminal.
@@ -182,16 +181,6 @@ enum Job {
 }
 
 #[derive(Debug)]
-enum Output {
-    Terminal(Box<Term>),
-    /// Save the canvas to a PNG after the requested number of frames.
-    Snapshot {
-        path: PathBuf,
-        frames_left: u32,
-    },
-}
-
-#[derive(Debug)]
 struct Fps {
     show: bool,
     frames: u32,
@@ -215,37 +204,11 @@ impl Window {
         let scale = options.scale.max(1);
         // Made before the terminal is set up, which only a window restores.
         let wake = Arc::new(Wake::new()?);
-        let (output, size) = if let Some(path) = std::env::var_os("KITBUF_SNAPSHOT") {
-            let env = |name| std::env::var(name).ok();
-            let (w, h) = env("KITBUF_SNAPSHOT_SIZE")
-                .and_then(|s| {
-                    let (w, h) = s.split_once('x')?;
-                    Some((w.parse().ok()?, h.parse().ok()?))
-                })
-                .filter(|&(w, h)| w > 0 && h > 0)
-                .unwrap_or((1600u16, 900u16));
-            let frames_left = env("KITBUF_SNAPSHOT_FRAMES")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(60);
-            let output = Output::Snapshot {
-                path: path.into(),
-                frames_left,
-            };
-            let size = TermSize {
-                cols: (w / 10).max(1),
-                rows: (h / 20).max(1),
-                width_px: w,
-                height_px: h,
-            };
-            (output, size)
-        } else {
-            let (term, size) = Term::open(options.background)?;
-            (Output::Terminal(Box::new(term)), size)
-        };
+        let (term, size) = Term::open(options.background)?;
         let (width, height) = size.canvas_size(scale);
         let now = Instant::now();
         Ok(Self {
-            output,
+            term,
             wake,
             open: true,
             scale,
@@ -408,9 +371,7 @@ impl Window {
     /// Like the pixels, text is drawn per frame: call this before every
     /// [`present`](Self::present) that should show it.
     pub fn text<'a>(&mut self, col: i32, row: i32, text: impl Into<Text<'a>>) {
-        if let Output::Terminal(term) = &mut self.output {
-            term.overlay.put(col, row, text.into());
-        }
+        self.term.overlay.put(col, row, text.into());
     }
 
     /// Opens a modal dialog with the message and OK and Cancel buttons.
@@ -451,9 +412,9 @@ impl Window {
         if !self.open {
             return Ok(());
         }
-        while let Output::Terminal(term) = &self.output {
+        loop {
             let now = Instant::now();
-            let timeout = if term.has_room() {
+            let timeout = if self.term.has_room() {
                 if now >= self.next_frame {
                     break;
                 }
@@ -465,77 +426,54 @@ impl Window {
                 self.wait_input(timeout)?;
             }
             if !self.open || !self.events.is_empty() {
-                if let Output::Terminal(term) = &mut self.output {
-                    term.overlay.discard();
-                }
+                self.term.overlay.discard();
                 self.redraw = true;
                 return Ok(());
             }
         }
-        match &mut self.output {
-            Output::Terminal(term) => {
-                let layout = Layout {
-                    width: self.width,
-                    height: self.height,
-                    cols: self.size.cols,
-                    rows: self.size.rows,
-                };
-                term.present(&self.pixels, layout, &mut self.fps, self.dialog.as_ref())
-                    .inspect_err(|_| self.open = false)?;
-            }
-            Output::Snapshot { path, frames_left } => {
-                *frames_left = frames_left.saturating_sub(1);
-                if *frames_left == 0 {
-                    self.open = false;
-                    std::fs::write(path, kitty::snapshot(&self.pixels, self.width, self.height))?;
-                }
-            }
-        }
+        let layout = Layout {
+            width: self.width,
+            height: self.height,
+            cols: self.size.cols,
+            rows: self.size.rows,
+        };
+        self.term
+            .present(&self.pixels, layout, &mut self.fps, self.dialog.as_ref())
+            .inspect_err(|_| self.open = false)?;
         self.next_frame = (self.next_frame + self.frame_interval).max(Instant::now());
         Ok(())
     }
 
     /// When the next frame is due, if one is wanted and the terminal has room for it.
     fn redraw_due(&self) -> Option<Instant> {
-        let ready = match &self.output {
-            Output::Terminal(term) => {
-                (self.continuous || self.redraw) && term.has_room() && term.pending.is_empty()
-            }
-            Output::Snapshot { .. } => true,
-        };
+        let ready = (self.continuous || self.redraw)
+            && self.term.has_room()
+            && self.term.pending.is_empty();
         ready.then_some(self.next_frame)
     }
 
     /// Reads and handles input, waiting up to `timeout` for some to arrive
     /// or for a wake.
     fn wait_input(&mut self, timeout: Duration) -> io::Result<()> {
-        let woken = match &mut self.output {
-            Output::Terminal(term) if term.pending.is_empty() => {
-                term.wait_input(timeout, &self.wake).inspect_err(|e| {
-                    if e.kind() != io::ErrorKind::Interrupted {
-                        self.open = false;
-                    }
-                })?
+        if self.term.pending.is_empty() {
+            let woken = self.term.wait_input(timeout, &self.wake).inspect_err(|e| {
+                if e.kind() != io::ErrorKind::Interrupted {
+                    self.open = false;
+                }
+            })?;
+            if woken {
+                self.events.push_back(Event::Wake);
             }
-            Output::Terminal(_) => false,
-            // Snapshots always want a frame, so the timeout is finite.
-            Output::Snapshot { .. } => self.wake.wait(timeout)?,
-        };
-        if woken {
-            self.events.push_back(Event::Wake);
         }
         // Dispatch one input at a time so the application can respond to it
         // (for example, open a dialog) before the next input in the same read.
-        if let Output::Terminal(term) = &mut self.output
-            && let Some(input) = term.pending.pop_front()
-        {
-            let pixel_mouse = term.pixel_mouse;
-            self.handle(input, pixel_mouse);
+        if let Some(input) = self.term.pending.pop_front() {
+            self.handle(input);
         }
         Ok(())
     }
 
-    fn handle(&mut self, input: Input, pixel_mouse: bool) {
+    fn handle(&mut self, input: Input) {
         let event = match input {
             Input::Key(key) => {
                 if key.state == KeyState::Release {
@@ -550,7 +488,7 @@ impl Window {
                 Event::Key(key)
             }
             Input::Mouse(raw) => {
-                let event = self.map_mouse(raw, pixel_mouse);
+                let event = self.map_mouse(raw);
                 self.mouse = Some((event.x, event.y));
                 Event::Mouse(event)
             }
@@ -581,10 +519,10 @@ impl Window {
         }
     }
 
-    fn map_mouse(&self, raw: RawMouse, pixel_mouse: bool) -> MouseEvent {
+    fn map_mouse(&self, raw: RawMouse) -> MouseEvent {
         let axis = |raw: i32, cells: u16, cell_size: u16, canvas: usize| {
             let cell = f32::from(cell_size);
-            let px = if pixel_mouse {
+            let px = if self.term.pixel_mouse {
                 raw as f32
             } else {
                 ((raw.max(1) - 1) as f32 + 0.5) * cell
@@ -612,10 +550,8 @@ impl Window {
         if size == self.size {
             return;
         }
-        if let Output::Terminal(term) = &mut self.output
-            && (size.cols, size.rows) != (self.size.cols, self.size.rows)
-        {
-            term.overlay.reset(size.cols, size.rows);
+        if (size.cols, size.rows) != (self.size.cols, self.size.rows) {
+            self.term.overlay.reset(size.cols, size.rows);
         }
         self.size = size;
         self.update_canvas();
@@ -652,9 +588,7 @@ fn is_quit(key: &KeyEvent) -> bool {
 
 impl Drop for Window {
     fn drop(&mut self) {
-        if let Output::Terminal(term) = &mut self.output {
-            term.close();
-        }
+        self.term.close();
     }
 }
 

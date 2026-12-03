@@ -305,13 +305,6 @@ impl Wake {
         }
     }
 
-    /// Waits up to `timeout` to be woken, and tells whether it was. A signal
-    /// interrupts the wait with [`io::ErrorKind::Interrupted`].
-    pub(crate) fn wait(&self, timeout: Duration) -> io::Result<bool> {
-        let [ready, _] = wait_fd(self.read.as_raw_fd(), Interest::Read, None, timeout)?;
-        Ok(ready && self.clear())
-    }
-
     /// Empties the pipe after a wait found it readable, and tells whether it
     /// was woken.
     fn clear(&self) -> bool {

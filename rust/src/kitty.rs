@@ -347,11 +347,6 @@ fn palette<'a>(rows: impl Iterator<Item = &'a [u32]>) -> Vec<u32> {
     colors
 }
 
-/// Encodes the whole canvas for a headless snapshot.
-pub(crate) fn snapshot(pixels: &[u32], width: usize, height: usize) -> Vec<u8> {
-    png(pixels, width, Rect::full(width, height), UP, None).0
-}
-
 /// Encodes a rectangle of `0x00RRGGBB` pixels as a PNG, with the same filter
 /// type for every row. Returns the image and the filter used. When comparing
 /// filters, both candidates compress the same packed pixels.
@@ -551,7 +546,7 @@ mod tests {
         );
         // Varying the padding byte must not expand the palette.
         let padded = [0x0011_2233, 0xff11_2233];
-        let padded = decode(&snapshot(&padded, 2, 1));
+        let padded = decode(&png(&padded, 2, Rect::full(2, 1), UP, None).0);
         assert_eq!(padded, (1, 3, vec![0x11, 0x22, 0x33], vec![UP, 0]));
         // A byte per pixel from 17 colors, so sub takes the byte on the left.
         let pixels: Vec<u32> = (0..17).rev().collect();
