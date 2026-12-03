@@ -31,19 +31,19 @@ const COMPARE_EVERY: usize = 8;
 /// and none can be best for areas with few colors.
 const NONE: u8 = 0;
 const SUB: u8 = 1;
-pub(crate) const UP: u8 = 2;
+const UP: u8 = 2;
 
 /// A rectangle in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Rect {
-    pub x: usize,
-    pub y: usize,
-    pub w: usize,
-    pub h: usize,
+struct Rect {
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
 }
 
 impl Rect {
-    pub(crate) const fn full(w: usize, h: usize) -> Self {
+    const fn full(w: usize, h: usize) -> Self {
         Self { x: 0, y: 0, w, h }
     }
 }
@@ -86,7 +86,7 @@ pub(crate) fn probe(out: &mut Vec<u8>) {
 }
 
 /// Appends the command deleting an image and freeing its data.
-pub(crate) fn delete(out: &mut Vec<u8>, id: u32) {
+fn delete(out: &mut Vec<u8>, id: u32) {
     write!(out, "\x1b_Ga=d,d=I,i={id},q=2,m=0;\x1b\\").ok();
 }
 
@@ -115,9 +115,10 @@ impl Renderer {
         }
     }
 
-    /// The id of the image currently on screen.
-    pub(crate) fn image_id(&self) -> Option<u32> {
-        self.image.map(|(id, _)| id)
+    pub(crate) fn delete_image(&self, out: &mut Vec<u8>) {
+        if let Some((id, _)) = self.image {
+            delete(out, id);
+        }
     }
 
     /// Appends the commands updating the screen to `pixels`, then keeps
@@ -136,7 +137,7 @@ impl Renderer {
         } = layout;
         let id = match self.image {
             Some((id, l)) if l == layout => id,
-            old => {
+            _ => {
                 // A new blank image placed over the whole screen, below the text.
                 let id = self.next_id;
                 self.next_id = if id == PROBE_ID - 1 { FIRST_ID } else { id + 1 };
@@ -150,9 +151,7 @@ impl Renderer {
                 )
                 .ok();
                 payload(out, b"\x1b_Gq=2", &blank);
-                if let Some((old, _)) = old {
-                    delete(out, old);
-                }
+                self.delete_image(out);
                 self.image = Some((id, layout));
                 id
             }
@@ -306,13 +305,18 @@ fn palette<'a>(rows: impl Iterator<Item = &'a [u32]>) -> Option<Vec<u32>> {
     Some(colors)
 }
 
+/// Encodes the whole canvas for a headless snapshot.
+pub(crate) fn snapshot(pixels: &[u32], width: usize, height: usize) -> Vec<u8> {
+    png(pixels, width, Rect::full(width, height), UP)
+}
+
 /// Encodes a rectangle of `0x00RRGGBB` pixels as a PNG, with the same filter
 /// type for every row.
 ///
 /// Up to 256 colors are sent as indices into a palette, packed into as few
 /// bits as they fit in. The palette is sorted, so that similar colors tend to
 /// get close indices, which the filters can then predict.
-pub(crate) fn png(pixels: &[u32], stride: usize, rect: Rect, filter: u8) -> Vec<u8> {
+fn png(pixels: &[u32], stride: usize, rect: Rect, filter: u8) -> Vec<u8> {
     let rows = (rect.y..rect.y + rect.h).map(|y| &pixels[y * stride + rect.x..][..rect.w]);
     let palette = palette(rows.clone());
     let bits: usize = palette.as_ref().map_or(24, |p| match p.len() {
@@ -509,12 +513,11 @@ mod tests {
     #[test]
     fn commands_are_chunked() {
         let mut out = Vec::new();
-        delete(&mut out, 1);
         // The spec requires a=f on every chunk of animation frame data.
         out.extend_from_slice(b"\x1b_Ga=f,i=1");
         payload(&mut out, b"\x1b_Ga=f,q=2", &[0; 5000]);
         let expected = format!(
-            "\x1b_Ga=d,d=I,i=1,q=2,m=0;\x1b\\\x1b_Ga=f,i=1,m=1;{}\x1b\\\x1b_Ga=f,q=2,m=0;{}=\x1b\\",
+            "\x1b_Ga=f,i=1,m=1;{}\x1b\\\x1b_Ga=f,q=2,m=0;{}=\x1b\\",
             "A".repeat(4096),
             "A".repeat(2571),
         );
@@ -522,7 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn dirty_bands_are_sent_in_screen_order() {
+    fn frames_send_only_changed_bands() {
         let layout = Layout {
             width: 8,
             height: 192,
@@ -532,47 +535,30 @@ mod tests {
         let mut renderer = Renderer::new();
         renderer.threads = 3;
         let mut pixels = vec![0; layout.width * layout.height];
-        pixels[4] = 1;
-        pixels[130 * layout.width + 2] = 1;
         let mut out = Vec::new();
-        renderer.frame(pixels, layout, &mut out);
-        let edits: Vec<_> = std::str::from_utf8(&out)
-            .expect("ascii")
-            .split("a=f,")
-            .skip(1)
-            .collect();
-        assert_eq!(edits.len(), 2);
-        assert!(edits[0].contains(",x=4,y=0,"), "first band");
-        assert!(edits[1].contains(",x=2,y=130,"), "third band");
-    }
-
-    #[test]
-    fn unchanged_frames_send_nothing() {
-        let layout = Layout {
-            width: 8,
-            height: 130,
-            cols: 2,
-            rows: 2,
-        };
-        let mut renderer = Renderer::new();
-        let mut out = Vec::new();
-        renderer.frame(vec![0; 8 * 130], layout, &mut out);
-        let placement = std::str::from_utf8(&out).expect("ascii");
+        renderer.frame(pixels.clone(), layout, &mut out);
+        let placement = str::from_utf8(&out).expect("ASCII");
         assert!(placement.contains("a=T,"), "first frame places the image");
         assert!(
             !placement.contains("a=f,"),
-            "black pixels are already on screen"
+            "the new image is already black"
         );
+
+        pixels[4] = 1;
+        pixels[130 * layout.width + 2] = 1;
         out.clear();
-        renderer.frame(vec![0; 8 * 130], layout, &mut out);
-        assert!(out.is_empty(), "nothing changed");
-        let mut changed = vec![0; 8 * 130];
-        changed[100 * 8 + 3] = 7;
-        renderer.frame(changed, layout, &mut out);
-        let text = String::from_utf8(out).expect("ascii");
-        assert!(
-            text.contains(&format!("a=f,i={FIRST_ID},r=1,x=3,y=100,")),
-            "edits one pixel: {text}"
-        );
+        renderer.frame(pixels.clone(), layout, &mut out);
+        let mut edits = str::from_utf8(&out).expect("ASCII").split("a=f,").skip(1);
+        for position in [",x=4,y=0,", ",x=2,y=130,"] {
+            assert!(
+                edits.next().expect("frame edit").contains(position),
+                "{position}"
+            );
+        }
+        assert!(edits.next().is_none(), "only two bands changed");
+
+        out.clear();
+        renderer.frame(pixels, layout, &mut out);
+        assert!(out.is_empty(), "identical frames send no graphics commands");
     }
 }

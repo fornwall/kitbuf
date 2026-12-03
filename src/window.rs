@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::input::{Event, Input, Key, KeyEvent, KeyState, MouseEvent, Parser, RawMouse};
-use crate::kitty::{self, Layout, Rect, Renderer};
+use crate::kitty::{self, Layout, Renderer};
 use crate::overlay::{Dialog, Overlay, Text};
 use crate::sys::{TermSize, Tty};
 
@@ -414,8 +414,7 @@ impl Window {
                 *frames_left = frames_left.saturating_sub(1);
                 if *frames_left == 0 {
                     self.open = false;
-                    let rect = Rect::full(self.width, self.height);
-                    std::fs::write(path, kitty::png(&self.pixels, self.width, rect, kitty::UP))?;
+                    std::fs::write(path, kitty::snapshot(&self.pixels, self.width, self.height))?;
                 }
             }
         }
@@ -924,9 +923,7 @@ fn writer(mut file: File, queue: &Mutex<Queue>) -> io::Result<()> {
                 file.write_all(&out)?;
             }
             Job::Close => {
-                if let Some(id) = renderer.image_id() {
-                    kitty::delete(&mut out, id);
-                }
+                renderer.delete_image(&mut out);
                 return file.write_all(&out);
             }
         }
