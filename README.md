@@ -3,8 +3,8 @@
 [![PyPI](https://img.shields.io/pypi/v/kitbuf.svg)](https://pypi.org/project/kitbuf/)
 [![Read the Docs](https://app.readthedocs.org/projects/kitbuf/badge/?version=stable)](https://kitbuf.readthedocs.io/en/stable/)
 
-Draw to a full-screen pixel canvas in the terminal using the [kitty graphics
-protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/).
+Python package for drawing to a full-screen pixel canvas in the terminal using the
+[kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/).
 
 kitbuf provides keyboard and mouse input with pixel coordinates, resize events,
 text overlays, and an OK / Cancel dialog. It uses the terminal's input and output
