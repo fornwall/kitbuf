@@ -28,15 +28,15 @@ impl Style {
 
     fn sgr(self, out: &mut Vec<u8>) {
         out.extend_from_slice(b"\x1b[0");
-        for (bit, code) in [
-            (BOLD, 1),
-            (DIM, 2),
-            (ITALIC, 3),
-            (UNDERLINE, 4),
-            (REVERSE, 7),
+        for (bit, sgr) in [
+            (BOLD, b";1"),
+            (DIM, b";2"),
+            (ITALIC, b";3"),
+            (UNDERLINE, b";4"),
+            (REVERSE, b";7"),
         ] {
             if self.attrs & bit != 0 {
-                write!(out, ";{code}").ok();
+                out.extend_from_slice(sgr);
             }
         }
         for (color, base) in [(self.fg, 38), (self.bg, 48)] {
@@ -155,6 +155,12 @@ const EMPTY: Cell = Cell {
 pub(crate) struct Overlay {
     cols: u16,
     rows: u16,
+    // Allocate cells only for rows that receive text.
+    lines: Vec<Line>,
+}
+
+#[derive(Debug, Default)]
+struct Line {
     cur: Vec<Cell>,
     prev: Vec<Cell>,
 }
@@ -162,21 +168,23 @@ pub(crate) struct Overlay {
 impl Overlay {
     /// Resizes the grid, forgetting what is on screen.
     pub(crate) fn reset(&mut self, cols: u16, rows: u16) {
-        let len = usize::from(cols) * usize::from(rows);
         self.cols = cols;
         self.rows = rows;
-        self.cur = vec![EMPTY; len];
-        self.prev = vec![EMPTY; len];
+        self.lines.clear();
     }
 
     /// Discards text for a skipped frame, preserving the on-screen reference.
     pub(crate) fn discard(&mut self) {
-        self.cur.fill(EMPTY);
+        for line in &mut self.lines {
+            line.cur.clear();
+        }
     }
 
     /// Forgets what is on screen, for after it was cleared.
     pub(crate) fn forget_screen(&mut self) {
-        self.prev.fill(EMPTY);
+        for line in &mut self.lines {
+            line.prev.clear();
+        }
     }
 
     /// Draws text starting at a cell, clipped to the screen. Each char takes one cell.
@@ -185,9 +193,8 @@ impl Overlay {
     }
 
     fn put_str(&mut self, col: i32, row: i32, text: &str, style: Style) {
-        let Some(cells) = self.row(row).get_mut(col.max(0) as usize..) else {
-            return;
-        };
+        // The byte length bounds the number of cells even for non-ASCII text.
+        let cells = self.cells(row, col, text.len());
         let skip = col.min(0).unsigned_abs() as usize;
         for (cell, ch) in cells.iter_mut().zip(text.chars().skip(skip)) {
             *cell = Cell {
@@ -197,40 +204,58 @@ impl Overlay {
         }
     }
 
-    fn row(&mut self, row: i32) -> &mut [Cell] {
-        if !(0..i32::from(self.rows)).contains(&row) {
+    /// The visible part of a run of cells in this frame.
+    fn cells(&mut self, row: i32, col: i32, len: usize) -> &mut [Cell] {
+        let start = col.max(0) as usize;
+        let end = len
+            .saturating_add_signed(col as isize)
+            .min(usize::from(self.cols));
+        if start >= end || !(0..i32::from(self.rows)).contains(&row) {
             return &mut [];
         }
-        let cols = usize::from(self.cols);
-        let start = row as usize * cols;
-        &mut self.cur[start..start + cols]
+        let row = row as usize;
+        if self.lines.len() <= row {
+            self.lines.resize_with(row + 1, Line::default);
+        }
+        let cells = &mut self.lines[row].cur;
+        if cells.len() < end {
+            cells.resize(end, EMPTY);
+        }
+        &mut cells[start..end]
     }
 
     /// Appends the escape sequences turning last frame's text into this frame's, then clears.
     pub(crate) fn flush(&mut self) -> Vec<u8> {
         let mut out = Vec::new();
         let mut style = None;
-        let width = usize::from(self.cols);
-        let mut cursor = None;
-        for (i, (cur, prev)) in self.cur.iter().zip(&self.prev).enumerate() {
+        for (row, Line { cur, prev }) in self.lines.iter_mut().enumerate() {
             if cur == prev {
+                cur.clear();
                 continue;
             }
-            if cursor != Some(i) {
-                write!(out, "\x1b[{};{}H", i / width + 1, i % width + 1).ok();
+            let mut adjacent = false;
+            for col in 0..cur.len().max(prev.len()) {
+                let cell = cur.get(col).unwrap_or(&EMPTY);
+                if cell == prev.get(col).unwrap_or(&EMPTY) {
+                    adjacent = false;
+                    continue;
+                }
+                if !adjacent {
+                    write!(out, "\x1b[{};{}H", row + 1, col + 1).ok();
+                }
+                if style != Some(cell.style) {
+                    cell.style.sgr(&mut out);
+                    style = Some(cell.style);
+                }
+                out.extend_from_slice(cell.ch.encode_utf8(&mut [0; 4]).as_bytes());
+                adjacent = true;
             }
-            if style != Some(cur.style) {
-                cur.style.sgr(&mut out);
-                style = Some(cur.style);
-            }
-            out.extend_from_slice(cur.ch.encode_utf8(&mut [0; 4]).as_bytes());
-            cursor = Some(i + 1).filter(|next| next % width != 0);
+            std::mem::swap(cur, prev);
+            cur.clear();
         }
         if style.is_some() {
             out.extend_from_slice(b"\x1b[0m");
         }
-        std::mem::swap(&mut self.cur, &mut self.prev);
-        self.discard();
         out
     }
 }
@@ -303,8 +328,7 @@ impl Dialog {
             } else {
                 ('│', ' ', '│')
             };
-            let visible =
-                &mut overlay.row(y)[l.col.max(0) as usize..(right + 1).min(cols) as usize];
+            let visible = overlay.cells(y, l.col, self.width as usize);
             visible.fill(Cell {
                 ch: fill,
                 style: border,
@@ -391,23 +415,63 @@ mod tests {
     }
 
     #[test]
+    fn skipped_frames_and_screen_clears_preserve_the_right_text() {
+        let mut overlay = Overlay::default();
+        overlay.reset(4, 3);
+        let put = |overlay: &mut Overlay| {
+            overlay.put(3, 0, &Text::new("x"));
+            overlay.put(0, 1, &Text::new("y"));
+        };
+        put(&mut overlay);
+        let draw = b"\x1b[1;4H\x1b[0mx\x1b[2;1Hy\x1b[0m";
+        assert_eq!(
+            overlay.flush(),
+            draw,
+            "position the cursor across a row boundary"
+        );
+        overlay.put(0, 2, &Text::new("skip"));
+        overlay.discard();
+        put(&mut overlay);
+        assert!(
+            overlay.flush().is_empty(),
+            "the screen still shows the last presented frame"
+        );
+        put(&mut overlay);
+        overlay.forget_screen();
+        assert_eq!(
+            overlay.flush(),
+            draw,
+            "redraw pending text after a screen clear"
+        );
+        assert_eq!(overlay.flush(), b"\x1b[1;4H\x1b[0m \x1b[2;1H \x1b[0m");
+        assert!(overlay.flush().is_empty(), "both rows have been erased");
+    }
+
+    #[test]
     fn dialog_cells_clip_to_the_screen() {
         let mut overlay = Overlay::default();
         let dialog = Dialog::new("One\r\nTwo");
         overlay.reset(24, 8);
         dialog.draw(&mut overlay);
-        let line = |cells: &[Cell]| cells.iter().map(|cell| cell.ch).collect::<String>();
-        assert_eq!(line(overlay.row(0)), "╭──────────────────────╮");
-        assert_eq!(line(overlay.row(3)), "│  Two                 │");
-        assert_eq!(line(overlay.row(7)), "╰──────────────────────╯");
-        assert_eq!(overlay.row(5)[3].style.attrs, BOLD, "OK has focus");
+        let line = |row: usize| {
+            overlay.lines[row]
+                .cur
+                .iter()
+                .map(|cell| cell.ch)
+                .collect::<String>()
+        };
+        assert_eq!(line(0), "╭──────────────────────╮");
+        assert_eq!(line(3), "│  Two                 │");
+        assert_eq!(line(7), "╰──────────────────────╯");
+        assert_eq!(overlay.lines[5].cur[3].style.attrs, BOLD, "OK has focus");
 
         overlay.reset(4, 2);
         dialog.draw(&mut overlay);
         assert!(
             overlay
-                .cur
+                .lines
                 .iter()
+                .flat_map(|line| &line.cur)
                 .all(|cell| cell.ch == ' ' && cell.style.bg == Some(DIALOG_BG)),
             "only the interior is visible"
         );
