@@ -1,6 +1,7 @@
 # kitbuf
 
 [![PyPI](https://img.shields.io/pypi/v/kitbuf.svg)](https://pypi.org/project/kitbuf/)
+[![Read the Docs](https://app.readthedocs.org/projects/kitbuf/badge/?version=stable)](https://kitbuf.readthedocs.io/en/stable/)
 
 Draw to a full-screen pixel canvas in the terminal using the [kitty graphics
 protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/). kitbuf provides
