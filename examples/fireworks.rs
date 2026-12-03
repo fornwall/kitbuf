@@ -112,7 +112,7 @@ impl Particle {
     }
 
     /// Moves forward in time, slowed by drag and pulled down by gravity.
-    fn step(&mut self, dt: f32, screen_height: f32) {
+    fn step(&mut self, screen_height: f32) {
         // Drag, as the fraction of speed lost per second, and gravity, in screen heights per s².
         let (drag, gravity) = match self.kind {
             Kind::Rocket(..) => (0.0, 1.0),
@@ -120,12 +120,12 @@ impl Particle {
             Kind::Spark => (3.0, 0.1),
             _ => (2.0, 0.15),
         };
-        let damp = (1.0 - drag * dt).max(0.0);
+        let damp = 1.0 - drag * STEP;
         self.vx *= damp;
-        self.vy = (self.vy + gravity * screen_height * dt) * damp;
-        self.x += self.vx * dt;
-        self.y += self.vy * dt;
-        self.age += dt;
+        self.vy = (self.vy + gravity * screen_height * STEP) * damp;
+        self.x += self.vx * STEP;
+        self.y += self.vy * STEP;
+        self.age += STEP;
     }
 
     /// A spark falling off somewhere along the path since the last step.
@@ -254,12 +254,10 @@ impl Show {
         self.particles.clear();
         let u = height as f32;
         // A deep blue sky, warming to purple at the horizon, with stars.
-        self.scene = (0..width * height)
-            .map(|i| {
-                let t = (((i / width) as f32 / u).powi(2) * 30.0) as u8;
-                rgb(2 + t, 3 + t / 3, 12 + t + t / 5)
-            })
-            .collect();
+        self.scene = Vec::from_fn(width * height, |i| {
+            let t = (((i / width) as f32 / u).powi(2) * 30.0) as u8;
+            rgb(2 + t, 3 + t / 3, 12 + t + t / 5)
+        });
         for _ in 0..width * height / 900 {
             let x = self.rng.range(0.0, width as f32) as usize;
             let y = (self.rng.range(0.0, 1.0).powi(2) * 0.8 * u) as usize;
@@ -344,9 +342,9 @@ impl Show {
     }
 
     /// Launches rockets on its own, much faster during the finale.
-    fn autopilot(&mut self, dt: f32) {
-        self.finale = (self.finale - dt).max(0.0);
-        self.next_launch -= dt;
+    fn autopilot(&mut self) {
+        self.finale = (self.finale - STEP).max(0.0);
+        self.next_launch -= STEP;
         if self.next_launch > 0.0 {
             return;
         }
@@ -369,15 +367,15 @@ impl Show {
     }
 
     /// Moves time forward: fades the trails, then moves and draws every particle.
-    fn update(&mut self, dt: f32) {
-        self.autopilot(dt);
-        let fade = 0.86_f32.powf(dt * 60.0);
-        self.light.iter_mut().flatten().for_each(|c| *c *= fade);
-        self.glow = self.glow.map(|g| g * fade);
+    fn update(&mut self) {
+        const FADE: f32 = 0.86;
+        self.autopilot();
+        self.light.iter_mut().flatten().for_each(|c| *c *= FADE);
+        self.glow = self.glow.map(|g| g * FADE);
         let (u, mut born, mut bursts) = (self.height as f32, Vec::new(), Vec::new());
         self.particles.retain_mut(|p| {
             let from = (p.x, p.y);
-            p.step(dt, u);
+            p.step(u);
             match p.kind {
                 Kind::Rocket(shape, hue) if p.vy >= 0.0 => {
                     bursts.push((p.x, p.y, (shape, hue)));
@@ -475,7 +473,7 @@ fn main() -> std::io::Result<()> {
                             stream = 0.12;
                         }
                     }
-                    show.update(STEP);
+                    show.update();
                 }
                 show.render(window.pixels());
 

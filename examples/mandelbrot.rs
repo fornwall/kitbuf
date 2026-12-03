@@ -106,35 +106,37 @@ impl View {
     /// Renders some rows on all cores, with each thread taking the next row
     /// when done with one. Pixels average `samples` × `samples` points.
     fn render(&self, pixels: &mut [u32], size: (usize, usize), rows: Range<usize>, samples: usize) {
+        static THREADS: LazyLock<usize> =
+            LazyLock::new(|| thread::available_parallelism().map_or(4, NonZero::get));
         let (width, height) = size;
         let max_iter = self.max_iter();
         let sub = self.span / height as f64 / samples as f64;
         let left = self.x - sub * (width * samples) as f64 / 2.0;
         let top = self.y + sub * (height * samples) as f64 / 2.0;
-        let threads = thread::available_parallelism()
-            .map_or(4, NonZero::get)
-            .min(rows.len());
+        let threads = (*THREADS).min(rows.len());
         let lines = pixels[rows.start * width..rows.end * width].chunks_exact_mut(width);
         let queue = Mutex::new(rows.zip(lines));
         let next = || queue.lock().expect("a render thread panicked").next();
-        thread::scope(|scope| {
-            for _ in 0..threads {
-                scope.spawn(|| {
-                    while let Some((row, line)) = next() {
-                        for (col, out) in line.iter_mut().enumerate() {
-                            let mut sum = [0.0; 3];
-                            for i in 0..samples * samples {
-                                let cr = left + ((col * samples + i % samples) as f64 + 0.5) * sub;
-                                let ci = top - ((row * samples + i / samples) as f64 + 0.5) * sub;
-                                let c = color(cr, ci, sub, max_iter);
-                                sum = [0, 1, 2].map(|k| sum[k] + c[k]);
-                            }
-                            let [r, g, b] = sum.map(|c| (c / (samples * samples) as f32) as u8);
-                            *out = rgb(r, g, b);
-                        }
+        let render_rows = || {
+            while let Some((row, line)) = next() {
+                for (col, out) in line.iter_mut().enumerate() {
+                    let mut sum = [0.0; 3];
+                    for i in 0..samples * samples {
+                        let cr = left + ((col * samples + i % samples) as f64 + 0.5) * sub;
+                        let ci = top - ((row * samples + i / samples) as f64 + 0.5) * sub;
+                        let c = color(cr, ci, sub, max_iter);
+                        sum = [0, 1, 2].map(|k| sum[k] + c[k]);
                     }
-                });
+                    let [r, g, b] = sum.map(|c| (c / (samples * samples) as f32) as u8);
+                    *out = rgb(r, g, b);
+                }
             }
+        };
+        thread::scope(|scope| {
+            for _ in 1..threads {
+                scope.spawn(render_rows);
+            }
+            render_rows();
         });
     }
 }
@@ -150,23 +152,21 @@ fn gradient(size: usize) -> Vec<[f32; 3]> {
         let ((pos0, color0), (pos1, color1)) = (stop(k - 1), stop(k + 1));
         [0, 1, 2].map(|c| (color1[c] - color0[c]) / (pos1 - pos0))
     };
-    (0..size)
-        .map(|i| {
-            let pos = 1.0 + i as f64 / size as f64;
-            let k = STOPS.len() + STOPS.iter().rposition(|s| s.0 + 1.0 <= pos).unwrap_or(0);
-            let ((pos0, color0), (pos1, color1)) = (stop(k), stop(k + 1));
-            let (slope0, slope1) = (slope(k), slope(k + 1));
-            let s = (pos - pos0) / (pos1 - pos0);
-            // Cubic Hermite interpolation.
-            [0, 1, 2].map(|c| {
-                let tangents = (s - 1.0) * slope0[c] + s * slope1[c];
-                let value = color0[c]
-                    + s * s * (3.0 - 2.0 * s) * (color1[c] - color0[c])
-                    + s * (s - 1.0) * tangents * (pos1 - pos0);
-                value.clamp(0.0, 255.0) as f32
-            })
+    Vec::from_fn(size, |i| {
+        let pos = 1.0 + i as f64 / size as f64;
+        let k = STOPS.len() + STOPS.iter().rposition(|s| s.0 + 1.0 <= pos).unwrap_or(0);
+        let ((pos0, color0), (pos1, color1)) = (stop(k), stop(k + 1));
+        let (slope0, slope1) = (slope(k), slope(k + 1));
+        let s = (pos - pos0) / (pos1 - pos0);
+        // Cubic Hermite interpolation.
+        [0, 1, 2].map(|c| {
+            let tangents = (s - 1.0) * slope0[c] + s * slope1[c];
+            let value = color0[c]
+                + s * s * (3.0 - 2.0 * s) * (color1[c] - color0[c])
+                + s * (s - 1.0) * tangents * (pos1 - pos0);
+            value.clamp(0.0, 255.0) as f32
         })
-        .collect()
+    })
 }
 
 /// Colors the point `c = cr + ci·i`, standing for an area of size `pixel`:

@@ -11,13 +11,11 @@ use kitbuf::{Event, Key, KeyState, Text, Window, rgb};
 fn main() -> std::io::Result<()> {
     let mut window = Window::builder().scale(3).show_fps(true).open()?;
     // A cosine palette: deep blue through teal to warm orange and back.
-    let palette: Vec<u32> = (0..256)
-        .map(|i| {
-            let t = i as f32 / 256.0;
-            let channel = |phase: f32| ((0.5 + 0.5 * (TAU * (t + phase)).cos()) * 255.0) as u8;
-            rgb(channel(0.0), channel(0.1), channel(0.2))
-        })
-        .collect();
+    let palette: [u32; 256] = std::array::from_fn(|i| {
+        let t = i as f32 / 256.0;
+        let channel = |phase: f32| ((0.5 + 0.5 * (TAU * (t + phase)).cos()) * 255.0) as u8;
+        rgb(channel(0.0), channel(0.1), channel(0.2))
+    });
     let start = Instant::now();
 
     while let Some(event) = window.next_event() {
