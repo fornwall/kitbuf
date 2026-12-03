@@ -111,10 +111,12 @@ impl View {
         let sub = self.span / height as f64 / samples as f64;
         let left = self.x - sub * (width * samples) as f64 / 2.0;
         let top = self.y + sub * (height * samples) as f64 / 2.0;
+        let threads = thread::available_parallelism()
+            .map_or(4, NonZero::get)
+            .min(rows.len());
         let lines = pixels[rows.start * width..rows.end * width].chunks_exact_mut(width);
         let queue = Mutex::new(rows.zip(lines));
         let next = || queue.lock().expect("a render thread panicked").next();
-        let threads = thread::available_parallelism().map_or(4, NonZero::get);
         thread::scope(|scope| {
             for _ in 0..threads {
                 scope.spawn(|| {
@@ -276,8 +278,9 @@ impl Explorer {
             MouseKind::Press(Button::Left) => (self.drag, self.tour) = (Some(at), None),
             MouseKind::Release(Button::Left) => self.drag = None,
             MouseKind::Move => {
-                if let Some(from) = self.drag.replace(at) {
+                if let Some(from) = &mut self.drag {
                     self.view.pan((from.0 - at.0, from.1 - at.1), self.size.1);
+                    *from = at;
                     self.moved = true;
                 }
             }
