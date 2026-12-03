@@ -227,9 +227,7 @@ impl Parser {
     pub(crate) fn push(&mut self, bytes: &[u8], out: &mut Vec<Input>) {
         self.buf.extend_from_slice(bytes);
         let mut rest = self.buf.as_slice();
-        while !rest.is_empty()
-            && let Step::Done(len, input) = parse_one(rest)
-        {
+        while let Some((len, input)) = parse_one(rest) {
             if let Some(input) = input {
                 out.push(input);
             }
@@ -251,10 +249,8 @@ impl Parser {
     }
 }
 
-enum Step {
-    Done(usize, Option<Input>),
-    Incomplete,
-}
+/// Bytes consumed by a complete sequence and the input it produced, if any.
+type Parsed = (usize, Option<Input>);
 
 const fn key_press(key: Key, mods: Mods, text: Option<String>) -> Input {
     Input::Key(KeyEvent {
@@ -265,42 +261,39 @@ const fn key_press(key: Key, mods: Mods, text: Option<String>) -> Input {
     })
 }
 
-fn parse_one(b: &[u8]) -> Step {
+fn parse_one(b: &[u8]) -> Option<Parsed> {
     let plain = Mods::default();
     let ctrl = Mods {
         ctrl: true,
         ..plain
     };
-    let (key, mods) = match b[0] {
+    let (key, mods) = match *b.first()? {
         ESC => return parse_escape(b),
         b'\r' | b'\n' => (Key::Enter, plain),
         b'\t' => (Key::Tab, plain),
         0x7f | 0x08 => (Key::Backspace, plain),
         0 => (Key::Char(' '), ctrl),
         c @ 1..=26 => (Key::Char(char::from(b'a' + c - 1)), ctrl),
-        c if c < 0x20 => return Step::Done(1, None),
+        c if c < 0x20 => return Some((1, None)),
         _ => return parse_utf8(b),
     };
-    Step::Done(1, Some(key_press(key, mods, None)))
+    Some((1, Some(key_press(key, mods, None))))
 }
 
 /// A character key in legacy (non kitty protocol) input, with shift if uppercase.
-fn parse_utf8(b: &[u8]) -> Step {
+fn parse_utf8(b: &[u8]) -> Option<Parsed> {
     let len = match b[0] {
         0x00..=0x7f => 1,
         0xc0..=0xdf => 2,
         0xe0..=0xef => 3,
         0xf0..=0xf7 => 4,
-        _ => return Step::Done(1, None),
+        _ => return Some((1, None)),
     };
-    if b.len() < len {
-        return Step::Incomplete;
-    }
-    let Some(c) = std::str::from_utf8(&b[..len])
+    let Some(c) = str::from_utf8(b.get(..len)?)
         .ok()
         .and_then(|s| s.chars().next())
     else {
-        return Step::Done(1, None);
+        return Some((1, None));
     };
     let lower = c.to_lowercase().next().unwrap_or(c);
     let mods = Mods {
@@ -308,51 +301,40 @@ fn parse_utf8(b: &[u8]) -> Step {
         ..Mods::default()
     };
     let key = key_press(Key::Char(lower), mods, Some(c.to_string()));
-    Step::Done(len, Some(key))
+    Some((len, Some(key)))
 }
 
-fn parse_escape(b: &[u8]) -> Step {
-    let Some(&kind) = b.get(1) else {
-        return Step::Incomplete;
-    };
-    match kind {
+fn parse_escape(b: &[u8]) -> Option<Parsed> {
+    match *b.get(1)? {
         b'[' => parse_csi(b),
         b'_' | b'P' | b']' | b'^' | b'X' => parse_string(b),
-        b'O' => match b.get(2) {
-            None => Step::Incomplete,
-            Some(&f) => Step::Done(
-                3,
-                letter_key(f).map(|key| key_press(key, Mods::default(), None)),
-            ),
-        },
-        ESC => Step::Done(1, Some(key_press(Key::Escape, Mods::default(), None))),
-        _ => match parse_one(&b[1..]) {
-            Step::Incomplete => Step::Incomplete,
-            Step::Done(len, Some(Input::Key(mut k))) => {
-                k.mods.alt = true;
-                Step::Done(len + 1, Some(Input::Key(k)))
+        b'O' => Some((
+            3,
+            letter_key(*b.get(2)?).map(|key| key_press(key, Mods::default(), None)),
+        )),
+        ESC => Some((1, Some(key_press(Key::Escape, Mods::default(), None)))),
+        _ => {
+            let (len, mut input) = parse_one(&b[1..])?;
+            if let Some(Input::Key(key)) = &mut input {
+                key.mods.alt = true;
             }
-            Step::Done(len, _) => Step::Done(len + 1, None),
-        },
+            Some((len + 1, input))
+        }
     }
 }
 
 /// Parses an APC, DCS, OSC, PM or SOS string terminated by ST (or BEL).
-fn parse_string(b: &[u8]) -> Step {
-    for (i, &byte) in b.iter().enumerate().skip(2) {
-        let end = match byte {
-            0x07 => i + 1,
-            ESC => match b.get(i + 1) {
-                None => return Step::Incomplete,
-                Some(b'\\') => i + 2,
-                // A new escape sequence aborts the string.
-                Some(_) => return Step::Done(i, None),
-            },
-            _ => continue,
-        };
-        return Step::Done(end, string_input(b[1], &b[2..i]));
-    }
-    Step::Incomplete
+fn parse_string(b: &[u8]) -> Option<Parsed> {
+    let i = 2 + b[2..].iter().position(|&byte| matches!(byte, ESC | 0x07))?;
+    let end = if b[i] == 0x07 {
+        i + 1
+    } else if *b.get(i + 1)? == b'\\' {
+        i + 2
+    } else {
+        // A new escape sequence aborts the string.
+        return Some((i, None));
+    };
+    Some((end, string_input(b[1], &b[2..i])))
 }
 
 fn string_input(kind: u8, body: &[u8]) -> Option<Input> {
@@ -375,34 +357,20 @@ fn string_input(kind: u8, body: &[u8]) -> Option<Input> {
     })
 }
 
-fn parse_csi(b: &[u8]) -> Step {
-    let mut i = 2;
-    let prefix = match b.get(i) {
-        None => return Step::Incomplete,
-        Some(&c @ (b'<' | b'=' | b'>' | b'?')) => {
-            i += 1;
-            Some(c)
-        }
-        Some(_) => None,
-    };
-    let params_start = i;
-    while i < b.len() && (0x30..=0x3f).contains(&b[i]) {
+fn parse_csi(b: &[u8]) -> Option<Parsed> {
+    let prefix = b.get(2).copied().filter(|c| (b'<'..=b'?').contains(c));
+    let params_start = 2 + usize::from(prefix.is_some());
+    let mut i = params_start;
+    while (0x30..=0x3f).contains(b.get(i)?) {
         i += 1;
     }
     let params_end = i;
-    while i < b.len() && (0x20..=0x2f).contains(&b[i]) {
+    while (0x20..=0x2f).contains(b.get(i)?) {
         i += 1;
-    }
-    let Some(&fin) = b.get(i) else {
-        return Step::Incomplete;
-    };
-    let len = i + 1;
-    if !(0x40..=0x7e).contains(&fin) {
-        return Step::Done(len, None);
     }
     let params = &b[params_start..params_end];
     let intermediates = &b[params_end..i];
-    Step::Done(len, csi_input(prefix, params, intermediates, fin))
+    Some((i + 1, csi_input(prefix, params, intermediates, b[i])))
 }
 
 fn first_number(field: &str) -> Option<u32> {
@@ -651,6 +619,8 @@ mod tests {
             ("Å", (Key::Char('å'), SHIFT, Press, Some("Å"))),
             ("\x03", (Key::Char('c'), CTRL, Press, None)),
             ("\x1bb", (Key::Char('b'), ALT, Press, Some("b"))),
+            // An unfinished OSC is abandoned when a new escape sequence starts.
+            ("\x1b]title\x1bé", (Key::Char('é'), ALT, Press, Some("é"))),
         ];
         let bytes: String = cases.iter().map(|&(seq, _)| seq).collect();
         let out = parse(bytes.as_bytes());
