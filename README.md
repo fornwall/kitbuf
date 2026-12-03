@@ -243,4 +243,4 @@ if __name__ == "__main__":
 ## License
 
 [Apache-2.0](https://github.com/fornwall/kitbuf/blob/main/LICENSE-APACHE) or
-[MIT](https://github.com/fornwall/kitbuf/blob/main/LICENSE-MIT), at your option.
+[MIT](https://github.com/fornwall/kitbuf/blob/main/LICENSE-MIT).
