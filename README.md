@@ -10,10 +10,8 @@ The canvas has a pixel size, a framebuffer, keyboard and mouse input with pixel
 positions, text drawn on top and an OK / Cancel dialog. It uses only the
 terminal's input and output streams, so it works over ssh.
 
-Requires terminals with kitty graphics animation support, such as recent Ghostty,
-Rex and kitty versions. Opening a window in another terminal returns an error.
-
-Unix only: on other platforms the crate is empty.
+Unix only. Requires terminals with kitty graphics animation support, such as recent
+Ghostty, Rex and kitty versions. Fails with error message on other terminals.
 
 The [Python bindings](https://github.com/fornwall/kitbuf/tree/main/python)
 accept pixel buffers from e.g. Matplotlib and Skia.
