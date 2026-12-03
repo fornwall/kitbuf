@@ -316,6 +316,13 @@ impl Window {
         }
     }
 
+    /// Whether the window still delivers events and shows frames. Ctrl+c
+    /// and a terminal failure close it. Dropping it restores the terminal.
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.open
+    }
+
     /// Asks for an [`Event::Redraw`], for when not drawing
     /// [continuously](Self::set_continuous).
     pub const fn request_redraw(&mut self) {

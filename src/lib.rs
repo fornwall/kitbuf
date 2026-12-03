@@ -97,13 +97,19 @@ impl Window {
         self.next_event(py)
     }
 
-    /// Wait for the next event, or return None when the window closes.
+    /// Wait for the next event, or return None once the window has closed.
+    /// A terminal failure raises OSError.
     fn next_event(&mut self, py: Python<'_>) -> PyResult<Option<Event>> {
         let Some(window) = self.inner.as_mut() else {
             return Ok(None);
         };
-        let event = wait(py, || window.try_next_event())?;
-        Ok(event.ok().flatten().map(Into::into))
+        Ok(wait(py, || window.try_next_event())??.map(Into::into))
+    }
+
+    /// Whether the window has closed, by close(), Ctrl+C or a terminal failure.
+    #[getter]
+    fn closed(&self) -> bool {
+        self.inner.as_ref().is_none_or(|window| !window.is_open())
     }
 
     /// Canvas size (width, height) in pixels.

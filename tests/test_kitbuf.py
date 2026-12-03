@@ -15,6 +15,35 @@ from unittest.mock import patch
 
 import kitbuf
 
+# A child's preamble: its own pty as the controlling terminal, with the
+# startup queries answered in advance as a terminal with kitty graphics would.
+PTY_TERMINAL = dedent(r"""
+    import fcntl, os, pty, struct, termios, tty
+    import kitbuf
+
+    os.environ.pop("KITBUF_SNAPSHOT", None)
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("4H", 24, 80, 160, 96))
+    tty.setraw(slave)
+    device_attributes = b"\x1b[?62;22c"
+    graphics_ok = b"\x1b_Gi=1801650174;OK\x1b\\"  # For the probe image.
+    modes = b"\x1b[?1016;2$y\x1b[?2048;2$y"
+    os.write(master, graphics_ok * 2 + modes + device_attributes)
+""")
+
+
+def run_child(test, probe):
+    result = subprocess.run(
+        [sys.executable, "-Ic", probe],
+        start_new_session=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    test.assertEqual(result.returncode, 0, result.stderr)
+    return result.stdout
+
 
 class PackageTests(unittest.TestCase):
     def test_installs_type_information(self):
@@ -74,23 +103,11 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(result.stdout, "terminal does not support the kitty graphics protocol\n")
 
     def test_signal_handlers_run_while_waiting(self):
-        # The child answers its own tty's startup queries in advance, as a
-        # terminal with kitty graphics would. An alarm every 10 ms runs a
-        # handler while present waits for the frame rate limit, and then one
-        # that raises while the window waits for input.
-        probe = dedent(r"""
-            import fcntl, os, pty, signal, struct, termios, tty
-            import kitbuf
-
-            os.environ.pop("KITBUF_SNAPSHOT", None)
-            master, slave = pty.openpty()
-            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
-            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("4H", 24, 80, 160, 96))
-            tty.setraw(slave)
-            device_attributes = b"\x1b[?62;22c"
-            graphics_ok = b"\x1b_Gi=1801650174;OK\x1b\\"  # For the probe image.
-            modes = b"\x1b[?1016;2$y\x1b[?2048;2$y"
-            os.write(master, graphics_ok * 2 + modes + device_attributes)
+        # An alarm every 10 ms runs a handler while present waits for the
+        # frame rate limit, and then one that raises while the window waits
+        # for input.
+        probe = PTY_TERMINAL + dedent(r"""
+            import signal
 
             class Stop(Exception):
                 pass
@@ -128,15 +145,26 @@ class PackageTests(unittest.TestCase):
                 output += os.read(master, 4096)
             print("restored")
         """)
-        result = subprocess.run(
-            [sys.executable, "-Ic", probe],
-            start_new_session=True,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "stopped\nrestored\n")
+        self.assertEqual(run_child(self, probe), "stopped\nrestored\n")
+
+    def test_terminal_failure_raises(self):
+        # Closing the terminal side of the pty makes reads fail. It also sends
+        # SIGHUP, which a program that keeps running after a hangup ignores.
+        probe = PTY_TERMINAL + dedent(r"""
+            import signal
+
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            with kitbuf.Window(continuous=False) as window:
+                assert isinstance(window.next_event(), kitbuf.Event.Redraw)
+                assert not window.closed
+                os.close(master)
+                try:
+                    window.next_event()
+                except OSError:
+                    print("raised", window.closed)
+                print(window.next_event())
+        """)
+        self.assertEqual(run_child(self, probe), "raised True\nNone\n")
 
 
 class WindowTests(unittest.TestCase):
@@ -218,6 +246,7 @@ class WindowTests(unittest.TestCase):
 
     def test_resize_and_event_iteration(self):
         with kitbuf.Window(scale=1, max_fps=0, continuous=False) as window:
+            self.assertFalse(window.closed)
             self.assertIsInstance(next(window), kitbuf.Event.Redraw)
             window.set_scale(2)
             event = next(window)
@@ -227,6 +256,8 @@ class WindowTests(unittest.TestCase):
             self.assertIsInstance(next(window), kitbuf.Event.Redraw)
             window.present(bytes(8))
             self.assertEqual(list(window), [])
+            # The snapshot is written after one frame, which closes the window.
+            self.assertTrue(window.closed)
 
     def test_close_after_exception(self):
         with self.assertRaisesRegex(RuntimeError, "test"), kitbuf.Window() as window:

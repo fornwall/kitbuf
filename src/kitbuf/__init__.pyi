@@ -181,8 +181,9 @@ class Window:
     """A full-screen pixel canvas in the terminal.
 
     Use `with Window(...) as window` to restore the terminal on exit. Iterate over
-    the window for input and redraw events. Ctrl+C ends iteration. Signal
-    handlers run while the window waits, and exceptions they raise propagate.
+    the window for input and redraw events. Ctrl+C ends iteration, and a
+    terminal failure raises `OSError`. Signal handlers run while the window
+    waits, and exceptions they raise propagate.
     Opening a window raises `UnsupportedTerminalError` if the terminal lacks
     usable kitty graphics animation or cannot report its pixel size. A probe
     that times out raises `TimeoutError`.
@@ -215,7 +216,16 @@ class Window:
     def __iter__(self) -> Self: ...
     def __next__(self) -> WindowEvent: ...
     def next_event(self) -> WindowEvent | None:
-        """Wait for an `Event` variant, or return None on close or connection failure."""
+        """Wait for an `Event` variant, or return None once the window has closed.
+
+        Raises `OSError` if the terminal fails, which also closes the window.
+        """
+    @property
+    def closed(self) -> bool:
+        """Whether the window has closed, by `close()`, Ctrl+C or a terminal failure.
+
+        The terminal is restored when the `with` block ends or on `close()`.
+        """
     def size(self) -> tuple[int, int]:
         """Return the canvas width and height in pixels."""
     def cells(self) -> tuple[int, int]:
