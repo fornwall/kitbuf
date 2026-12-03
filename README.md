@@ -4,31 +4,29 @@
 [![Read the Docs](https://app.readthedocs.org/projects/kitbuf/badge/?version=stable)](https://kitbuf.readthedocs.io/en/stable/)
 
 Draw to a full-screen pixel canvas in the terminal using the [kitty graphics
-protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/). kitbuf provides
-keyboard and mouse input with pixel coordinates, resize events, text overlays,
-and an OK / Cancel dialog. It uses the terminal's input and output streams, so
-it works over SSH.
+protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/).
 
-On Unix, use a terminal with kitty graphics animation support, such as Ghostty
-1.4+, recent Rex versions, or kitty 0.49+. Opening a window in an unsupported
-terminal raises an error. Wheels are available for standard CPython 3.11+ and
-free-threaded CPython 3.14+ on Linux (x86-64 and AArch64) and macOS (Apple Silicon).
+kitbuf provides keyboard and mouse input with pixel coordinates, resize events,
+text overlays, and an OK / Cancel dialog. It uses the terminal's input and output
+streams, so it works over SSH.
+
+Unix only. Requires a terminal with kitty graphics animation support, such as Ghostty,
+kitty or Rex. Opening a window in an unsupported terminal raises an error.
+
+Wheels are available for standard CPython 3.11+ and free-threaded CPython 3.14+ on
+Linux (x86-64 and AArch64) and macOS (Apple Silicon).
 
 ```sh
 python -m pip install kitbuf
 ```
 
-The [Rust crate](https://github.com/fornwall/kitbuf/tree/main/rust) provides
-the same terminal canvas for Rust applications.
+A [Rust crate](https://github.com/fornwall/kitbuf/tree/main/rust) provides
+the functionality for Rust applications.
 
-## Matplotlib example
+## Example
 
-With [uv](https://docs.astral.sh/uv/) installed, run `uv run matplotlib-example.py`
-or execute `./matplotlib-example.py` from a checkout.
-The plot shows the sum of two sine waves. Press ↑ or ↓ to tune the second wave
-in 0.25 Hz steps. Bring it close to 4 Hz to see slow beats, or match 4 Hz to
-see a wave with constant amplitude. Press Escape to open the quit dialog.
-[Download the script](https://raw.githubusercontent.com/fornwall/kitbuf/main/matplotlib-example.py)
+With [uv](https://docs.astral.sh/uv/) installed, execute `./matplotlib-example.py`
+to run an example. [Download the script]([Download the script](https://raw.githubusercontent.com/fornwall/kitbuf/main/matplotlib-example.py)).
 
 ```python
 #!/usr/bin/env -S uv run --script
