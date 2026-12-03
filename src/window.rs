@@ -101,7 +101,8 @@ impl Builder {
                     let (w, h) = s.split_once('x')?;
                     Some((w.parse().ok()?, h.parse().ok()?))
                 })
-                .unwrap_or((1600, 900));
+                .filter(|&(w, h)| w > 0 && h > 0)
+                .unwrap_or((1600u16, 900u16));
             let frames_left = env("KITBUF_SNAPSHOT_FRAMES")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(60);
@@ -110,8 +111,8 @@ impl Builder {
                 frames_left,
             };
             let size = TermSize {
-                cols: w / 10,
-                rows: h / 20,
+                cols: (w / 10).max(1),
+                rows: (h / 20).max(1),
                 width_px: w,
                 height_px: h,
             };
@@ -120,14 +121,16 @@ impl Builder {
             let (term, size) = Term::open(self.background)?;
             (Output::Terminal(Box::new(term)), size)
         };
-        let mut window = Window {
+        let (width, height) = size.canvas_size(self.scale);
+        let now = Instant::now();
+        Ok(Window {
             output,
             open: true,
             scale: self.scale,
-            size: TermSize::default(),
-            width: 0,
-            height: 0,
-            pixels: Vec::new(),
+            size,
+            width,
+            height,
+            pixels: vec![0; width * height],
             dialog: None,
             events: VecDeque::new(),
             keys: Vec::new(),
@@ -137,17 +140,14 @@ impl Builder {
             frame_interval: Duration::from_secs(1)
                 .checked_div(self.max_fps)
                 .unwrap_or_default(),
-            next_frame: Instant::now(),
+            next_frame: now,
             fps: Fps {
                 show: self.show_fps,
                 frames: 0,
-                since: Instant::now(),
+                since: now,
                 value: 0.0,
             },
-        };
-        window.resize(size);
-        window.events.clear();
-        Ok(window)
+        })
     }
 }
 
@@ -494,20 +494,19 @@ impl Window {
     }
 
     fn map_mouse(&self, raw: RawMouse, pixel_mouse: bool) -> MouseEvent {
-        let TermSize { cols, rows, .. } = self.size;
-        let (cell_w, cell_h) = self.cell_size();
-        let (px, py) = if pixel_mouse {
-            (raw.x as f32, raw.y as f32)
-        } else {
-            (
-                (raw.x.saturating_sub(1) as f32 + 0.5) * cell_w,
-                (raw.y.saturating_sub(1) as f32 + 0.5) * cell_h,
-            )
+        let axis = |raw: u32, cells: u16, cell_size: u16, canvas: usize| {
+            let cell = f32::from(cell_size);
+            let px = if pixel_mouse {
+                raw as f32
+            } else {
+                (raw.saturating_sub(1) as f32 + 0.5) * cell
+            };
+            let pos = px * canvas as f32 / (f32::from(cells) * cell);
+            (pos, ((px / cell) as i32).min(i32::from(cells) - 1))
         };
-        let col = ((px / cell_w) as i32).min(i32::from(cols) - 1);
-        let row = ((py / cell_h) as i32).min(i32::from(rows) - 1);
-        let x = px * self.width as f32 / (f32::from(cols) * cell_w);
-        let y = py * self.height as f32 / (f32::from(rows) * cell_h);
+        let (w, h) = self.size.cell_size();
+        let (x, col) = axis(raw.x, self.size.cols, w, self.width);
+        let (y, row) = axis(raw.y, self.size.rows, h, self.height);
         MouseEvent {
             kind: raw.kind,
             x,
@@ -518,27 +517,8 @@ impl Window {
         }
     }
 
-    /// Size of a text cell in terminal pixels.
-    fn cell_size(&self) -> (f32, f32) {
-        let TermSize {
-            cols,
-            rows,
-            width_px,
-            height_px,
-        } = self.size;
-        (
-            (width_px / cols.max(1)).max(1).into(),
-            (height_px / rows.max(1)).max(1).into(),
-        )
-    }
-
     fn resize(&mut self, size: TermSize) {
-        if size.cols == 0
-            || size.rows == 0
-            || size.width_px == 0
-            || size.height_px == 0
-            || size == self.size
-        {
+        if size == self.size || size.is_empty() {
             return;
         }
         if let Output::Terminal(term) = &mut self.output
@@ -553,10 +533,7 @@ impl Window {
     }
 
     fn update_canvas(&mut self) {
-        let (cell_w, cell_h) = self.cell_size();
-        let scale = self.scale as f32;
-        let width = ((f32::from(self.size.cols) * cell_w / scale) as usize).max(1);
-        let height = ((f32::from(self.size.rows) * cell_h / scale) as usize).max(1);
+        let (width, height) = self.size.canvas_size(self.scale);
         if (width, height) != (self.width, self.height) {
             self.width = width;
             self.height = height;
@@ -672,13 +649,14 @@ impl Term {
             size.width_px = size.cols.saturating_mul(w);
             size.height_px = size.rows.saturating_mul(h);
         }
-        if size.width_px == 0 || size.height_px == 0 {
+        if size.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "the terminal does not report its size in pixels",
             ));
         }
 
+        term.overlay.reset(size.cols, size.rows);
         let [_, r, g, b] = background.to_be_bytes();
         // Keyboard flags 1 + 2 + 8 + 16: disambiguate, releases, all keys as escapes, text.
         let keyboard = if probe.keyboard { "\x1b[>27u" } else { "" };

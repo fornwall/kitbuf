@@ -25,12 +25,32 @@ pub(crate) fn cpus() -> usize {
 }
 
 /// Terminal size as reported by the kernel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TermSize {
     pub cols: u16,
     pub rows: u16,
     pub width_px: u16,
     pub height_px: u16,
+}
+
+impl TermSize {
+    pub(crate) const fn is_empty(self) -> bool {
+        self.cols == 0 || self.rows == 0 || self.width_px == 0 || self.height_px == 0
+    }
+
+    /// Whole terminal pixels per cell, excluding any padding around the grid.
+    pub(crate) fn cell_size(self) -> (u16, u16) {
+        (
+            (self.width_px / self.cols).max(1),
+            (self.height_px / self.rows).max(1),
+        )
+    }
+
+    pub(crate) fn canvas_size(self, scale: u32) -> (usize, usize) {
+        let (w, h) = self.cell_size();
+        let scaled = |pixels: u16| (u32::from(pixels) / scale).max(1) as usize;
+        (scaled(w * self.cols), scaled(h * self.rows))
+    }
 }
 
 /// The controlling terminal, switched to raw mode for as long as this lives.
