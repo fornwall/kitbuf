@@ -5,6 +5,7 @@
 //! root frame through the animation protocol (`a=f,r=1`). Changed rectangles
 //! are found per horizontal band, and the bands are PNG encoded in parallel.
 
+use std::io::Write as _;
 use std::thread;
 
 use miniz_oxide::deflate::compress_to_vec_zlib;
@@ -56,46 +57,37 @@ pub(crate) struct Layout {
     pub rows: u16,
 }
 
-/// Appends a graphics command, splitting the base64 payload into chunks of at
-/// most 4096 bytes. Chunks after the first get the `more` keys: just `q` if
-/// any, except for animation frames, which also need `a=f`.
-fn command(out: &mut Vec<u8>, keys: &str, more: &str, payload: &[u8]) {
+/// Finishes a graphics command with up to 4096 base64 bytes per chunk.
+/// Later chunks start with the supplied continuation header.
+fn payload(out: &mut Vec<u8>, continuation: &[u8], mut rest: &[u8]) {
     const RAW_CHUNK: usize = 3072;
-    let (mut keys, mut rest) = (keys, payload);
     loop {
         let (chunk, tail) = rest.split_at(rest.len().min(RAW_CHUNK));
-        out.extend_from_slice(b"\x1b_G");
-        out.extend_from_slice(keys.as_bytes());
-        if !keys.is_empty() {
-            out.push(b',');
-        }
-        out.extend_from_slice(if tail.is_empty() { b"m=0;" } else { b"m=1;" });
+        out.extend_from_slice(if tail.is_empty() { b",m=0;" } else { b",m=1;" });
         base64(chunk, out);
         out.extend_from_slice(b"\x1b\\");
         if tail.is_empty() {
             break;
         }
-        (keys, rest) = (more, tail);
+        out.extend_from_slice(continuation);
+        rest = tail;
     }
 }
 
-/// Appends the queries probing for graphics and animation support.
+/// Probes graphics and frame edits with a single black RGB pixel (base64 AAAA).
 pub(crate) fn probe(out: &mut Vec<u8>) {
-    let id = PROBE_ID;
-    let pixel = [0, 0, 0];
-    command(out, &format!("a=t,i={id},f=24,s=1,v=1,t=d"), "", &pixel);
-    command(
+    write!(
         out,
-        &format!("a=f,i={id},r=1,f=24,s=1,v=1,X=1"),
-        "a=f",
-        &pixel,
-    );
-    delete(out, id);
+        "\x1b_Ga=t,i={PROBE_ID},f=24,s=1,v=1,t=d,m=0;AAAA\x1b\\\
+         \x1b_Ga=f,i={PROBE_ID},r=1,f=24,s=1,v=1,X=1,m=0;AAAA\x1b\\"
+    )
+    .ok();
+    delete(out, PROBE_ID);
 }
 
 /// Appends the command deleting an image and freeing its data.
 pub(crate) fn delete(out: &mut Vec<u8>, id: u32) {
-    command(out, &format!("a=d,d=I,i={id},q=2"), "q=2", &[]);
+    write!(out, "\x1b_Ga=d,d=I,i={id},q=2,m=0;\x1b\\").ok();
 }
 
 /// Keeps track of the image on screen and turns frames into commands.
@@ -152,8 +144,12 @@ impl Renderer {
                 self.prev.resize(pixels.len(), 0);
                 let blank = png(&self.prev, width, Rect::full(width, height), NONE);
                 out.extend_from_slice(b"\x1b[2J\x1b[H");
-                let keys = format!("a=T,i={id},p=1,f=100,c={cols},r={rows},C=1,z={Z_INDEX},q=2");
-                command(out, &keys, "q=2", &blank);
+                write!(
+                    out,
+                    "\x1b_Ga=T,i={id},p=1,f=100,c={cols},r={rows},C=1,z={Z_INDEX},q=2"
+                )
+                .ok();
+                payload(out, b"\x1b_Gq=2", &blank);
                 if let Some((old, _)) = old {
                     delete(out, old);
                 }
@@ -199,8 +195,13 @@ impl Renderer {
             }),
         }
         for (rect, _, data) in dirty {
-            let keys = format!("a=f,i={id},r=1,x={},y={},f=100,X=1,q=2", rect.x, rect.y);
-            command(out, &keys, "a=f,q=2", &data);
+            write!(
+                out,
+                "\x1b_Ga=f,i={id},r=1,x={},y={},f=100,X=1,q=2",
+                rect.x, rect.y
+            )
+            .ok();
+            payload(out, b"\x1b_Ga=f,q=2", &data);
         }
         std::mem::replace(&mut self.prev, pixels)
     }
@@ -241,14 +242,14 @@ fn base64(data: &[u8], out: &mut Vec<u8>) {
     out.reserve(data.len().div_ceil(3) * 4);
     let (chunks, rest) = data.as_chunks::<3>();
     for &chunk in chunks {
-        out.extend(quad(chunk));
+        out.extend_from_slice(&quad(chunk));
     }
     if !rest.is_empty() {
         let mut tail = [0; 3];
         tail[..rest.len()].copy_from_slice(rest);
         let mut last = quad(tail);
         last[rest.len() + 1..].fill(b'=');
-        out.extend(last);
+        out.extend_from_slice(&last);
     }
 }
 
@@ -501,11 +502,12 @@ mod tests {
     #[test]
     fn commands_are_chunked() {
         let mut out = Vec::new();
-        command(&mut out, "a=d,i=1", "q=2", &[]);
+        delete(&mut out, 1);
         // The spec requires a=f on every chunk of animation frame data.
-        command(&mut out, "a=f,i=1", "a=f,q=2", &[0; 5000]);
+        out.extend_from_slice(b"\x1b_Ga=f,i=1");
+        payload(&mut out, b"\x1b_Ga=f,q=2", &[0; 5000]);
         let expected = format!(
-            "\x1b_Ga=d,i=1,m=0;\x1b\\\x1b_Ga=f,i=1,m=1;{}\x1b\\\x1b_Ga=f,q=2,m=0;{}=\x1b\\",
+            "\x1b_Ga=d,d=I,i=1,q=2,m=0;\x1b\\\x1b_Ga=f,i=1,m=1;{}\x1b\\\x1b_Ga=f,q=2,m=0;{}=\x1b\\",
             "A".repeat(4096),
             "A".repeat(2571),
         );
