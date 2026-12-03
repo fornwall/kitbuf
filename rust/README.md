@@ -53,6 +53,7 @@ fn main() -> std::io::Result<()> {
 - `text(col, row, text)`, `cells()`: Text over the canvas for the next frame, styled with `Text`, and the terminal size in cells.
 - `dialog(message)`: OK / Cancel dialog, answered with `Event::Dialog { ok }`.
 - `present()`: Show the frame drawn on `Event::Redraw`.
+- `try_next_event()`, `try_present()`: Like `next_event()` and `present()`, but a signal ends their wait with `ErrorKind::Interrupted`, for programs that handle signals.
 - `set_scale(scale)`, `set_show_fps(show)`: Change the pixel size or toggle the frame rate counter.
 
 ## Examples

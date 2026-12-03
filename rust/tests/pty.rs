@@ -273,6 +273,94 @@ fn large_upload_waits_for_the_remote_terminal() {
     );
 }
 
+#[test]
+fn signals_end_only_the_waits_of_try_methods() {
+    if std::env::var_os(CHILD_ENV).is_some() {
+        handle_signals();
+        return;
+    }
+    let mut term = FakeTerminal::start("signals_end_only_the_waits_of_try_methods");
+    let start = term.written.len();
+    let pid = term.child.id() as libc::pid_t;
+    let signal = || {
+        // SAFETY: kill only sends a signal, to a child not yet reaped.
+        let ret = unsafe { libc::kill(pid, libc::SIGUSR1) };
+        assert_eq!(ret, 0, "kill failed: {}", io::Error::last_os_error());
+    };
+    // Signal the child until its second frame, which waits for the frame
+    // rate limit of one per second.
+    term.wait_for(Duration::from_secs(5), |t| {
+        signal();
+        t.frames == 2
+    });
+    assert!(
+        term.wrote(start, b"resumed"),
+        "the interrupted frame lost its text:\n{}",
+        term.tail()
+    );
+
+    // The child now waits for input with `next_event`.
+    let until = Instant::now() + Duration::from_millis(100);
+    term.wait_for(Duration::from_secs(1), |_| {
+        signal();
+        Instant::now() >= until
+    });
+    term.pty.write_all(b"a").expect("a key press is written");
+    term.close();
+}
+
+/// The child process: signals end the waits of `try_next_event` and
+/// `try_present`, but not those of `next_event` and `present`.
+fn handle_signals() {
+    const extern "C" fn ignore(_: libc::c_int) {}
+    // SAFETY: all zeros is a valid sigaction: no flags (no SA_RESTART) and
+    // an empty mask.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = ignore as *const () as libc::sighandler_t;
+    // SAFETY: the action is valid, and the old action may be null.
+    let ret = unsafe { libc::sigaction(libc::SIGUSR1, &raw const action, std::ptr::null_mut()) };
+    assert_eq!(ret, 0, "sigaction failed: {}", io::Error::last_os_error());
+    // The test runs on a thread of its own. The signals reach it, as the
+    // window's threads block them.
+    mask_sigusr1(libc::SIG_UNBLOCK).expect("SIGUSR1 is unblocked");
+
+    let mut window = Window::builder()
+        .continuous(false)
+        .max_fps(1)
+        .open()
+        .expect("open window");
+    assert_eq!(window.next_event(), Some(Event::Redraw), "the first frame");
+    window.present().expect("the first frame is presented");
+    let kind = window.try_next_event().err().map(|e| e.kind());
+    assert_eq!(kind, Some(io::ErrorKind::Interrupted), "waiting for input");
+    window.text(0, 0, "resumed");
+    let kind = window.try_present().err().map(|e| e.kind());
+    assert_eq!(kind, Some(io::ErrorKind::Interrupted), "waiting to present");
+    window
+        .present()
+        .expect("the interrupted frame is presented");
+    assert!(
+        matches!(window.next_event(), Some(Event::Key(k)) if k.key == Key::Char('a')),
+        "a signal ended the wait for input"
+    );
+    while window.next_event().is_some() {}
+}
+
+/// Changes the calling thread's mask for SIGUSR1, which the tests send to
+/// child processes.
+fn mask_sigusr1(how: libc::c_int) -> io::Result<()> {
+    let mut set = MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: sigemptyset initializes the set.
+    unsafe { libc::sigemptyset(set.as_mut_ptr()) };
+    // SAFETY: the set is initialized.
+    unsafe { libc::sigaddset(set.as_mut_ptr(), libc::SIGUSR1) };
+    // SAFETY: the set is initialized, and the old mask may be null.
+    match unsafe { libc::pthread_sigmask(how, set.as_ptr(), std::ptr::null_mut()) } {
+        0 => Ok(()),
+        error => Err(io::Error::from_raw_os_error(error)),
+    }
+}
+
 /// The child process: shows frames until closed, asking for one on each key
 /// press when not drawing continuously.
 fn show_window(continuous: bool) {
@@ -364,13 +452,14 @@ impl FakeTerminal {
         let tty = unsafe { OwnedFd::from_raw_fd(tty) };
 
         let tty_fd = tty.as_raw_fd();
-        let controlling_terminal = move || {
+        let child_setup = move || {
             // SAFETY: `tty` stays open until the child has started.
-            if unsafe { libc::login_tty(tty_fd) } == 0 {
-                Ok(())
-            } else {
-                Err(io::Error::last_os_error())
+            if unsafe { libc::login_tty(tty_fd) } != 0 {
+                return Err(io::Error::last_os_error());
             }
+            // Only threads that unblock SIGUSR1 receive it, and not the test
+            // harness's main thread.
+            mask_sigusr1(libc::SIG_BLOCK)
         };
         let mut command = Command::new(std::env::current_exe().expect("the test has a path"));
         command
@@ -379,8 +468,9 @@ impl FakeTerminal {
             .env_remove("KITBUF_SNAPSHOT");
         // SAFETY: login_tty makes the pseudo-terminal the child's controlling
         // terminal and standard streams with system calls only (setsid, ioctl,
-        // dup2 and close), which is fine between fork and exec.
-        unsafe { command.pre_exec(controlling_terminal) };
+        // dup2 and close), and the signal mask functions are async-signal-safe,
+        // which is fine between fork and exec.
+        unsafe { command.pre_exec(child_setup) };
         let child = command.spawn().expect("the child starts");
         // Closed here too, so that reads of `pty` fail once the child exits.
         drop(tty);

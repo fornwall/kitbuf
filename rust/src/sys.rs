@@ -123,9 +123,10 @@ impl Tty {
         })
     }
 
-    /// Reads one batch, returning zero on timeout or a signal.
+    /// Reads one batch, returning zero on timeout. A signal interrupts the
+    /// wait with [`io::ErrorKind::Interrupted`].
     pub(crate) fn read(&self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
-        if !wait(&self.file, Interest::Read, timeout)? {
+        if !wait_fd(self.fd(), Interest::Read, timeout)? {
             return Ok(0);
         }
         match (&self.file).read(buf) {

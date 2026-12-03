@@ -278,24 +278,40 @@ impl Window {
     /// frame rate limit allows it and the terminal has caught up with earlier
     /// frames. So frames are drawn from the freshest input, and over a slow
     /// link the frame rate drops instead of latency building up.
+    ///
+    /// Signals do not end the wait. See [`try_next_event`](Self::try_next_event).
     pub fn next_event(&mut self) -> Option<Event> {
+        retry(|| self.try_next_event()).ok().flatten()
+    }
+
+    /// Like [`next_event`](Self::next_event), but a signal ends the wait
+    /// with [`io::ErrorKind::Interrupted`]. Call it again to resume waiting.
+    ///
+    /// Use it to respond to signals, for example by checking a flag set by a
+    /// signal handler, such as one from `signal-hook`, before waiting again.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `Interrupted` after a signal, and with the terminal's
+    /// error when it fails, which closes the window.
+    pub fn try_next_event(&mut self) -> io::Result<Option<Event>> {
         loop {
             if !self.open {
-                return None;
+                return Ok(None);
             }
             if let Some(event) = self.events.pop_front() {
-                return Some(event);
+                return Ok(Some(event));
             }
             let timeout = self.redraw_due().map_or(Duration::MAX, |due| {
                 due.saturating_duration_since(Instant::now())
             });
-            self.wait_input(timeout).ok()?;
+            self.wait_input(timeout)?;
             if self.events.is_empty()
                 && self.open
                 && self.redraw_due().is_some_and(|due| due <= Instant::now())
             {
                 self.redraw = false;
-                return Some(Event::Redraw);
+                return Ok(Some(Event::Redraw));
             }
         }
     }
@@ -397,11 +413,24 @@ impl Window {
     /// [`next_event`](Self::next_event) would for the frame rate limit and
     /// for the terminal to catch up with earlier frames. If input interrupts
     /// that wait, the frame is skipped and a fresh redraw is requested.
+    /// Signals do not end the wait. See [`try_present`](Self::try_present).
     ///
     /// # Errors
     ///
     /// Fails if the terminal can no longer be written to.
     pub fn present(&mut self) -> io::Result<()> {
+        retry(|| self.try_present())
+    }
+
+    /// Like [`present`](Self::present), but a signal ends the wait with
+    /// [`io::ErrorKind::Interrupted`]. The frame is kept: call it again to
+    /// resume waiting and then show it.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `Interrupted` after a signal, and if the terminal can no
+    /// longer be written to.
+    pub fn try_present(&mut self) -> io::Result<()> {
         if !self.open {
             return Ok(());
         }
@@ -468,8 +497,11 @@ impl Window {
             return Ok(());
         };
         if term.pending.is_empty() {
-            term.wait_input(timeout)
-                .inspect_err(|_| self.open = false)?;
+            term.wait_input(timeout).inspect_err(|e| {
+                if e.kind() != io::ErrorKind::Interrupted {
+                    self.open = false;
+                }
+            })?;
         }
         // Dispatch one input at a time so the application can respond to it
         // (for example, open a dialog) before the next input in the same read.
@@ -576,6 +608,16 @@ impl Window {
             self.pixels = vec![0; width * height];
             self.events.push_back(Event::Resize { width, height });
             self.redraw = true;
+        }
+    }
+}
+
+/// Calls `f` again for as long as a signal interrupts it.
+fn retry<T>(mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    loop {
+        match f() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            result => return result,
         }
     }
 }
@@ -745,14 +787,13 @@ impl Term {
         let deadline = Instant::now() + timeout;
         self.tty.write_until(&commands, deadline)?;
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            if Instant::now() >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "the terminal did not answer queries",
                 ));
             }
-            self.read(left)?;
+            self.read_until(deadline)?;
             while let Some(input) = self.pending.pop_front() {
                 if matches!(input, Input::DeviceAttributes) {
                     return Ok(());
@@ -763,6 +804,7 @@ impl Term {
     }
 
     /// Reads and parses input, waiting up to `timeout` for some to arrive.
+    /// A signal interrupts the wait with [`io::ErrorKind::Interrupted`].
     fn read(&mut self, timeout: Duration) -> io::Result<()> {
         let mut buf = [0; 16384];
         let n = self.tty.read(&mut buf, timeout)?;
@@ -772,6 +814,12 @@ impl Term {
         Ok(())
     }
 
+    /// Reads and parses input, waiting until `deadline` for some to arrive,
+    /// also across signals.
+    fn read_until(&mut self, deadline: Instant) -> io::Result<()> {
+        retry(|| self.read(deadline.saturating_duration_since(Instant::now())))
+    }
+
     /// Whether another frame may be sent: fewer than [`MAX_IN_FLIGHT`] are
     /// unacknowledged.
     const fn has_room(&self) -> bool {
@@ -779,6 +827,8 @@ impl Term {
     }
 
     /// Reads and parses input, waiting up to `timeout` for some to arrive.
+    /// A signal interrupts the wait with [`io::ErrorKind::Interrupted`]
+    /// before any input is read, so calling again resumes it.
     fn wait_input(&mut self, mut timeout: Duration) -> io::Result<()> {
         if !self.has_room() {
             let now = Instant::now();
@@ -797,7 +847,7 @@ impl Term {
         if !self.key_releases && self.parser.lone_escape() {
             // In legacy mode a lone ESC may be a key. With the kitty keyboard
             // protocol even the Escape key has an unambiguous CSI encoding.
-            self.read(ESCAPE_TIMEOUT)?;
+            self.read_until(Instant::now() + ESCAPE_TIMEOUT)?;
             self.parser.flush_escape(&mut self.pending);
         }
         self.pending.retain(|input| {
