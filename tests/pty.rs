@@ -48,8 +48,6 @@ fn continuous_window_keeps_drawing() {
         return;
     }
     let mut term = FakeTerminal::start("continuous_window_keeps_drawing");
-    term.run_until(Duration::from_secs(10), |t| t.frames > 0);
-    assert!(term.frames > 0, "no frame within 10 s:\n{}", term.tail());
 
     // At the default 60 fps, a second gives about 60 frames. They stop if
     // waiting for input blocks instead of timing out, as it does when `poll`
@@ -72,8 +70,6 @@ fn idle_window_waits_for_input() {
         return;
     }
     let mut term = FakeTerminal::start("idle_window_waits_for_input");
-    term.run_until(Duration::from_secs(10), |t| t.frames > 0);
-    assert!(term.frames > 0, "no frame within 10 s:\n{}", term.tail());
 
     // Without input, the first frame is the only one.
     term.run_until(Duration::from_secs(1), |_| false);
@@ -144,8 +140,8 @@ struct FakeTerminal {
     output: Receiver<Vec<u8>>,
     /// Everything the child wrote so far.
     written: Vec<u8>,
-    /// How much of `written` has been answered.
-    answered: usize,
+    /// Start of the current escape sequence, even across reads.
+    escape_start: usize,
     /// Frames the child sent.
     frames: usize,
 }
@@ -209,14 +205,17 @@ impl FakeTerminal {
                 }
             }
         });
-        Self {
+        let mut term = Self {
             child,
             pty,
             output,
             written: Vec::new(),
-            answered: 0,
+            escape_start: 0,
             frames: 0,
-        }
+        };
+        term.run_until(Duration::from_secs(10), |t| t.frames > 0);
+        assert!(term.frames > 0, "no frame within 10 s:\n{}", term.tail());
+        term
     }
 
     /// Answers the child until `done` or the timeout, whichever comes first.
@@ -227,44 +226,39 @@ impl FakeTerminal {
             if left.is_zero() {
                 return;
             }
-            match self
-                .output
-                .recv_timeout(left.min(Duration::from_millis(50)))
-            {
-                Ok(bytes) => {
-                    self.written.extend_from_slice(&bytes);
-                    self.answer();
-                }
-                Err(RecvTimeoutError::Timeout) => {}
+            match self.output.recv_timeout(left) {
+                Ok(bytes) => self.answer(&bytes),
+                Err(RecvTimeoutError::Timeout) => return,
                 // The child has gone: give it a moment to finish exiting.
                 Err(RecvTimeoutError::Disconnected) => thread::sleep(Duration::from_millis(10)),
             }
         }
     }
 
-    /// Answers the requests written since the last call.
-    fn answer(&mut self) {
-        while let Some(start) = self.written[self.answered..]
-            .iter()
-            .position(|&b| b == 0x1b)
-        {
-            let at = self.answered + start;
-            match reply(&self.written[at..]) {
-                Reply::Incomplete => {
-                    self.answered = at;
-                    return;
-                }
-                Reply::None => self.answered = at + 1,
-                Reply::Answer(len, answer) => {
-                    if &self.written[at..at + len] == FRAME_END {
-                        self.frames += 1;
-                    }
-                    self.pty.write_all(&answer).expect("the answer is written");
-                    self.answered = at + len;
+    /// Each request starts with escape. Answer as soon as its last byte arrives.
+    fn answer(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            if byte == 0x1b {
+                self.escape_start = self.written.len();
+            }
+            self.written.push(byte);
+            let seq = &self.written[self.escape_start..];
+            if let Some(&(request, answer)) = REPLIES.iter().find(|(r, _)| *r == seq) {
+                self.frames += usize::from(request == FRAME_END);
+                self.pty.write_all(answer).expect("the answer is written");
+            } else if byte == b';'
+                && let Some(header) = seq.strip_prefix(b"\x1b_G")
+            {
+                // Graphics commands with an image id and no quiet flag expect a reply.
+                let keys = std::str::from_utf8(&header[..header.len() - 1]).expect("ASCII header");
+                let mut keys = keys.split(',');
+                if !keys.clone().any(|k| k.starts_with("q="))
+                    && let Some(id) = keys.find_map(|k| k.strip_prefix("i="))
+                {
+                    write!(self.pty, "\x1b_Gi={id};OK\x1b\\").expect("graphics reply is written");
                 }
             }
         }
-        self.answered = self.written.len();
     }
 
     /// Closes the window with ctrl+c, and checks that the child exits and
@@ -310,42 +304,5 @@ impl Drop for FakeTerminal {
     fn drop(&mut self) {
         self.child.kill().ok();
         self.child.wait().ok();
-    }
-}
-
-enum Reply {
-    /// The start of what may be a request: more is needed.
-    Incomplete,
-    /// No request starts here.
-    None,
-    /// A request of this length, and its answer.
-    Answer(usize, Vec<u8>),
-}
-
-/// The fake terminal's reply to the request at the start of `bytes`.
-fn reply(bytes: &[u8]) -> Reply {
-    // A kitty graphics command, which is answered unless it has an id and no `q`.
-    if let Some(command) = bytes.strip_prefix(b"\x1b_G") {
-        let Some(end) = command.iter().position(|&b| b == b';') else {
-            return Reply::Incomplete;
-        };
-        let keys = String::from_utf8_lossy(&command[..end]);
-        let quiet = keys.split(',').any(|kv| kv.starts_with("q="));
-        return match keys.split(',').find_map(|kv| kv.strip_prefix("i=")) {
-            Some(id) if !quiet => {
-                let answer = format!("\x1b_Gi={id};OK\x1b\\").into_bytes();
-                Reply::Answer(3 + end + 1, answer)
-            }
-            _ => Reply::None,
-        };
-    }
-    if let Some((request, answer)) = REPLIES.iter().find(|(r, _)| bytes.starts_with(r)) {
-        return Reply::Answer(request.len(), answer.to_vec());
-    }
-    let prefix = |request: &[u8]| request.starts_with(bytes);
-    if prefix(b"\x1b_G") || REPLIES.iter().any(|(r, _)| prefix(r)) {
-        Reply::Incomplete
-    } else {
-        Reply::None
     }
 }
