@@ -57,6 +57,7 @@ impl Style {
 /// window.text(2, 2, kitbuf::Text::new("warning").fg(0xffcc00).bold());
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
 pub struct Text {
     text: String,
     style: Style,
@@ -72,49 +73,42 @@ impl Text {
     }
 
     /// Sets the text color, as `0x00RRGGBB`.
-    #[must_use]
     pub const fn fg(mut self, color: u32) -> Self {
         self.style.fg = Some(color);
         self
     }
 
     /// Sets the cell background color, as `0x00RRGGBB`. Without it the canvas shows through.
-    #[must_use]
     pub const fn bg(mut self, color: u32) -> Self {
         self.style.bg = Some(color);
         self
     }
 
     /// Bold text.
-    #[must_use]
     pub const fn bold(mut self) -> Self {
         self.style.attrs |= BOLD;
         self
     }
 
     /// Faint text.
-    #[must_use]
     pub const fn dim(mut self) -> Self {
         self.style.attrs |= DIM;
         self
     }
 
     /// Italic text.
-    #[must_use]
     pub const fn italic(mut self) -> Self {
         self.style.attrs |= ITALIC;
         self
     }
 
     /// Underlined text.
-    #[must_use]
     pub const fn underline(mut self) -> Self {
         self.style.attrs |= UNDERLINE;
         self
     }
 
     /// Swapped foreground and background colors.
-    #[must_use]
     pub const fn reverse(mut self) -> Self {
         self.style.attrs |= REVERSE;
         self
@@ -196,7 +190,8 @@ impl Overlay {
     }
 
     /// Appends the escape sequences turning last frame's text into this frame's, then clears.
-    pub(crate) fn flush(&mut self, out: &mut Vec<u8>) {
+    pub(crate) fn flush(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
         let mut style = None;
         let width = usize::from(self.cols);
         let mut cursor = None;
@@ -208,7 +203,7 @@ impl Overlay {
                 write!(out, "\x1b[{};{}H", i / width + 1, i % width + 1).ok();
             }
             if style != Some(cur.style) {
-                cur.style.sgr(out);
+                cur.style.sgr(&mut out);
                 style = Some(cur.style);
             }
             out.extend_from_slice(cur.ch.encode_utf8(&mut [0; 4]).as_bytes());
@@ -219,6 +214,7 @@ impl Overlay {
         }
         std::mem::swap(&mut self.cur, &mut self.prev);
         self.cur.fill(EMPTY);
+        out
     }
 }
 
@@ -226,12 +222,12 @@ const DIALOG_BG: u32 = 0x1a_1b26;
 const DIALOG_BORDER: u32 = 0x7a_a2f7;
 const DIALOG_FG: u32 = 0xc0_caf5;
 const BUTTON_BG: u32 = 0x2f_334d;
-const BUTTON_FOCUS_FG: u32 = 0x1a_1b26;
 
 /// A modal OK / Cancel dialog drawn with text.
 #[derive(Debug)]
 pub(crate) struct Dialog {
-    lines: Vec<String>,
+    lines: Vec<Text>,
+    width: i32,
     ok_focused: bool,
 }
 
@@ -251,21 +247,24 @@ const CANCEL: &str = " Cancel ";
 
 impl Dialog {
     pub(crate) fn new(message: &str) -> Self {
+        let lines: Vec<_> = message
+            .lines()
+            .map(|line| Text::new(line).fg(DIALOG_FG).bg(DIALOG_BG))
+            .collect();
+        let text_width = lines
+            .iter()
+            .map(|line| line.text.chars().count())
+            .max()
+            .unwrap_or(0);
         Self {
-            lines: message.lines().map(str::to_owned).collect(),
+            lines,
+            width: text_width.max(OK.len() + CANCEL.len() + 2) as i32 + 6,
             ok_focused: true,
         }
     }
 
     fn layout(&self, cols: u16, rows: u16) -> DialogLayout {
-        let text_width = self
-            .lines
-            .iter()
-            .map(|l| l.chars().count())
-            .max()
-            .unwrap_or(0) as i32;
-        let buttons = (OK.len() + CANCEL.len() + 2) as i32;
-        let width = text_width.max(buttons) + 6;
+        let width = self.width;
         let height = self.lines.len() as i32 + 6;
         let col = (i32::from(cols) - width) / 2;
         let row = (i32::from(rows) - height) / 2;
@@ -286,12 +285,9 @@ impl Dialog {
         let inner = (l.width - 2) as usize;
         let border = |s: String| Text::new(s).fg(DIALOG_BORDER).bg(DIALOG_BG);
         overlay.put(l.col, l.row, &border(format!("╭{}╮", "─".repeat(inner))));
+        let side = border(format!("│{}│", " ".repeat(inner)));
         for r in 1..l.height - 1 {
-            overlay.put(
-                l.col,
-                l.row + r,
-                &border(format!("│{}│", " ".repeat(inner))),
-            );
+            overlay.put(l.col, l.row + r, &side);
         }
         overlay.put(
             l.col,
@@ -299,18 +295,11 @@ impl Dialog {
             &border(format!("╰{}╯", "─".repeat(inner))),
         );
         for (i, line) in self.lines.iter().enumerate() {
-            overlay.put(
-                l.col + 3,
-                l.row + 2 + i as i32,
-                &Text::new(line).fg(DIALOG_FG).bg(DIALOG_BG),
-            );
+            overlay.put(l.col + 3, l.row + 2 + i as i32, line);
         }
         let button = |label: &str, focused: bool| {
             if focused {
-                Text::new(label)
-                    .fg(BUTTON_FOCUS_FG)
-                    .bg(DIALOG_BORDER)
-                    .bold()
+                Text::new(label).fg(DIALOG_BG).bg(DIALOG_BORDER).bold()
             } else {
                 Text::new(label).fg(DIALOG_FG).bg(BUTTON_BG)
             }
@@ -346,17 +335,14 @@ impl Dialog {
         let hit = |start: i32, label: &str| {
             row == l.buttons && (start..start + label.len() as i32).contains(&col)
         };
-        let on = if hit(l.ok, OK) {
-            Some(true)
+        self.ok_focused = if hit(l.ok, OK) {
+            true
         } else if hit(l.cancel, CANCEL) {
-            Some(false)
+            false
         } else {
-            None
+            return None;
         };
-        if let Some(ok) = on {
-            self.ok_focused = ok;
-        }
-        on.filter(|_| event.kind == MouseKind::Press(Button::Left))
+        (event.kind == MouseKind::Press(Button::Left)).then_some(self.ok_focused)
     }
 }
 
@@ -364,37 +350,22 @@ impl Dialog {
 mod tests {
     use super::*;
 
-    fn flush(overlay: &mut Overlay) -> String {
-        let mut out = Vec::new();
-        overlay.flush(&mut out);
-        String::from_utf8(out).expect("utf-8")
-    }
-
     #[test]
-    fn only_changes_are_sent() {
+    fn diffs_visible_cells() {
         let mut overlay = Overlay::default();
-        overlay.reset(10, 2);
-        overlay.put(2, 1, &Text::new("fps").dim());
-        assert_eq!(flush(&mut overlay), "\x1b[2;3H\x1b[0;2mfps\x1b[0m");
-        overlay.put(2, 1, &Text::new("fps").dim());
-        assert_eq!(flush(&mut overlay), "", "unchanged");
-        overlay.put(2, 1, &Text::new("fp").dim());
-        assert_eq!(
-            flush(&mut overlay),
-            "\x1b[2;5H\x1b[0m \x1b[0m",
-            "erases the removed char"
-        );
-    }
+        overlay.reset(4, 2);
+        let red = |text| Text::new(text).fg(0xff_0000);
+        overlay.put(-2, 1, &red("abcdefgh"));
+        overlay.put(0, 2, &red("off screen"));
+        assert_eq!(overlay.flush(), b"\x1b[2;1H\x1b[0;38;2;255;0;0mcdef\x1b[0m");
 
-    #[test]
-    fn text_is_clipped() {
-        let mut overlay = Overlay::default();
-        overlay.reset(4, 1);
-        overlay.put(-2, 0, &Text::new("abcdefgh").fg(0xff_0000));
-        overlay.put(0, 5, &Text::new("nope"));
+        overlay.put(0, 1, &red("cdef"));
+        assert!(overlay.flush().is_empty(), "same visible cells");
+        overlay.put(0, 1, &red("cde"));
         assert_eq!(
-            flush(&mut overlay),
-            "\x1b[1;1H\x1b[0;38;2;255;0;0mcdef\x1b[0m"
+            overlay.flush(),
+            b"\x1b[2;4H\x1b[0m \x1b[0m",
+            "erase the removed cell"
         );
     }
 

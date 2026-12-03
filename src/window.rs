@@ -451,7 +451,7 @@ impl Window {
     }
 
     fn handle(&mut self, input: Input, key_releases: bool, pixel_mouse: bool) {
-        match input {
+        let event = match input {
             Input::Key(key) => {
                 if key.state == KeyState::Release {
                     self.keys.retain(|&k| k != key.key);
@@ -460,39 +460,39 @@ impl Window {
                 }
                 if is_quit(&key) {
                     self.open = false;
-                } else if let Some(dialog) = &mut self.dialog {
-                    // The focused button may change, or the dialog close.
-                    self.redraw = true;
-                    if let Some(ok) = dialog.key(&key) {
-                        self.dialog = None;
-                        self.events.push_back(Event::Dialog { ok });
-                    }
-                } else {
-                    self.events.push_back(Event::Key(key));
+                    return;
                 }
+                Event::Key(key)
             }
             Input::Mouse(raw) => {
                 let event = self.map_mouse(raw, pixel_mouse);
                 self.mouse = Some((event.x, event.y));
-                if let Some(dialog) = &mut self.dialog {
-                    self.redraw = true;
-                    if let Some(ok) = dialog.mouse(&event, self.size.cols, self.size.rows) {
-                        self.dialog = None;
-                        self.events.push_back(Event::Dialog { ok });
-                    }
-                } else {
-                    self.events.push_back(Event::Mouse(event));
-                }
+                Event::Mouse(event)
             }
             Input::Focus(focused) => {
                 if !focused {
                     // Releases are not reported while unfocused.
                     self.keys.clear();
                 }
-                self.events.push_back(Event::Focus(focused));
+                Event::Focus(focused)
             }
-            Input::Resize(size) => self.resize(size),
-            _ => {}
+            Input::Resize(size) => return self.resize(size),
+            _ => return,
+        };
+        let choice = match (&mut self.dialog, &event) {
+            (Some(dialog), Event::Key(key)) => dialog.key(key),
+            (Some(dialog), Event::Mouse(mouse)) => {
+                dialog.mouse(mouse, self.size.cols, self.size.rows)
+            }
+            _ => {
+                self.events.push_back(event);
+                return;
+            }
+        };
+        self.redraw = true;
+        if let Some(ok) = choice {
+            self.dialog = None;
+            self.events.push_back(Event::Dialog { ok });
         }
     }
 
@@ -853,8 +853,7 @@ impl Term {
             // A new image clears the screen, text included.
             self.overlay.forget_screen();
         }
-        let mut text = Vec::new();
-        self.overlay.flush(&mut text);
+        let text = self.overlay.flush();
         let mut pixels = std::mem::take(&mut lock_queue(&self.queue).spare);
         canvas.clone_into(&mut pixels);
         self.send(Job::Frame {
