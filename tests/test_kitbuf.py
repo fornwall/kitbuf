@@ -1,5 +1,6 @@
 import ast
 import ctypes
+import inspect
 import os
 import re
 import struct
@@ -89,6 +90,30 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(runtime, stub)
         self.assertEqual((len(runtime), runtime["ESCAPE"], runtime["SPACE"]), (20, "escape", " "))
         self.assertIn("Keys", kitbuf.__all__)
+
+    def test_docstrings(self):
+        # The API reference shows the stub's docstrings and help() the runtime
+        # ones, written as doc comments in src/*.rs. Keep them the same.
+        def compare(nodes, owner, prefix=""):
+            count = 0
+            for node in nodes:
+                if not isinstance(node, (ast.ClassDef, ast.FunctionDef)) or any(
+                    isinstance(decorator, ast.Attribute) and decorator.attr == "setter"
+                    for decorator in node.decorator_list
+                ):
+                    continue
+                name = prefix + node.name
+                value = vars(owner)[node.name] if isinstance(owner, type) else getattr(owner, node.name)
+                if (expected := ast.get_docstring(node)) is not None:
+                    with self.subTest(name):
+                        self.assertEqual(value.__doc__ and inspect.cleandoc(value.__doc__), expected)
+                    count += 1
+                if isinstance(node, ast.ClassDef):
+                    count += compare(node.body, value, name + ".")
+            return count
+
+        tree = ast.parse(files(kitbuf).joinpath("__init__.pyi").read_text())
+        self.assertGreater(compare(tree.body, kitbuf), 40)
 
     def test_unsupported_terminal(self):
         self.assertTrue(issubclass(kitbuf.UnsupportedTerminalError, OSError))

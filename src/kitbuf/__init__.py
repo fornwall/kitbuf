@@ -44,10 +44,17 @@ def _type_aliases():
 KeyState, MouseKind, Button, PixelOrder, WindowEvent = _type_aliases()
 
 
-# Key names, documented in __init__.pyi. A plain class, as importing enum would
-# take longer than importing kitbuf. Keep the names in step with __init__.pyi
-# and NAMED_KEYS in src/events.rs.
+# A plain class, as importing enum would take longer than importing kitbuf.
+# Keep the names in step with __init__.pyi and NAMED_KEYS in src/events.rs.
 class Keys:
+    """Names of keys, as `Event.Key.key` reports them and `Window.is_key_down` accepts them.
+
+    Match `case Event.Key(key=Keys.ESCAPE)` rather than `key="escape"`, so that
+    type checkers report a misspelled name. Character keys are named by their
+    unshifted, lowercase character, such as `"a"`, and function keys by `"f1"`
+    through `"f35"`.
+    """
+
     ENTER = "enter"
     TAB = "tab"
     BACKSPACE = "backspace"

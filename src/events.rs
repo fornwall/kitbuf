@@ -1,13 +1,21 @@
 use kitbuf_core::{Button, Key, KeyState, MouseKind};
 use pyo3::{exceptions::PyValueError, intern, prelude::*, types::PyFloat};
 
-/// Modifier keys held during a keyboard or mouse event.
+/// Modifier keys held during a key or mouse event.
+///
+/// Construct one to build events for tests, such as
+/// `Event.Key("c", mods=Mods(ctrl=True))`. In a `case`, a pattern such as
+/// `Mods(ctrl=True)` matches whatever other modifiers are also held.
 #[pyclass(module = "kitbuf", frozen, eq, hash, get_all, from_py_object)]
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Mods {
+    /// Whether Shift is held.
     shift: bool,
+    /// Whether Control is held.
     ctrl: bool,
+    /// Whether Alt (Option) is held.
     alt: bool,
+    /// Whether Super (Command or Windows) is held.
     super_key: bool,
 }
 
@@ -56,39 +64,76 @@ impl From<kitbuf_core::Mods> for Mods {
     }
 }
 
-/// A terminal event. Match its variant, for example `case Event.Redraw():`.
+/// Match the event returned by a window against one of its seven variants.
+///
+/// Events compare equal when their variants and fields are equal.
 #[pyclass(module = "kitbuf", frozen, eq)]
 #[derive(PartialEq)]
 pub enum Event {
+    /// On `case Event.Redraw()`, draw and present a frame at the current canvas size.
     Redraw {},
+    /// The canvas changed size. Resize your pixel buffer before the next presentation.
     Resize {
+        /// New canvas width in pixels.
         width: usize,
+        /// New canvas height in pixels.
         height: usize,
     },
+    /// The terminal gained or lost focus. Losing focus clears the held keys.
     Focus {
+        /// True when the terminal gained focus.
         focused: bool,
     },
+    /// The user answered the active dialog. Match `case Event.Dialog(ok=True)` for OK.
     Dialog {
+        /// True for OK, False for Cancel.
         ok: bool,
     },
+    /// Another thread or a signal handler woke the window. Several wakes may arrive as one.
     Wake {},
+    /// A key changed state. For example, `case Event.Key(key="q", state="press")`.
+    ///
+    /// When constructing one, `state` defaults to `"press"` and `mods` to `Mods()`.
     #[pyo3(constructor = (key, state=String::from("press"), text=None, mods=Mods::default()))]
     Key {
+        /// The unshifted key name.
+        ///
+        /// Character keys use the lowercase character itself, such as `"a"` or
+        /// `" "`. Named keys are listed in `Keys`, such as `Keys.ESCAPE`
+        /// (`"escape"`), and function keys are `"f1"` through `"f35"`. Other
+        /// codes use `"other:<code>"`.
         key: String,
+        /// One of `"press"`, `"repeat"` or `"release"`.
         state: String,
+        /// Text produced by this key, when available. Shift+A can produce `"A"`.
         text: Option<String>,
+        /// Modifiers held during the event.
         mods: Mods,
     },
+    /// The pointer moved, a button changed state, or the wheel scrolled.
+    ///
+    /// When constructing one, `mods` defaults to `Mods()`.
     #[pyo3(constructor = (kind, x, y, col=0, row=0, button=None, dx=0.0, dy=0.0, mods=Mods::default()))]
     Mouse {
+        /// One of `"press"`, `"release"`, `"move"` or `"scroll"`.
         kind: String,
+        /// Horizontal canvas position in pixels, measured from the left.
         x: f32,
+        /// Vertical canvas position in pixels, measured from the top.
         y: f32,
+        /// Zero-based terminal column under the pointer.
         col: i32,
+        /// Zero-based terminal row under the pointer.
         row: i32,
+        /// Button pressed or released, or None for motion and scrolling.
+        ///
+        /// Possible names are `"left"`, `"middle"`, `"right"`, `"back"` and `"forward"`.
         button: Option<String>,
+        /// Horizontal wheel steps. Negative scrolls left.
         dx: f32,
+        /// Vertical wheel steps. Negative scrolls up.
         dy: f32,
+        /// Modifiers held during the event.
         mods: Mods,
     },
 }

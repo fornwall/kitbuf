@@ -18,7 +18,26 @@ pyo3::create_exception!(
     "The terminal lacks a capability required to open a kitbuf window."
 );
 
-/// A full-screen terminal canvas. Use as a context manager to close it on exit.
+/// A full-screen pixel canvas in the terminal.
+///
+/// Use `with Window(...) as window` to restore the terminal on exit. Iterate over
+/// the window for input and redraw events. Ctrl+C ends iteration, and a
+/// terminal failure raises `OSError`. Signal handlers run while the window
+/// waits, and exceptions they raise propagate.
+/// Opening a window raises `UnsupportedTerminalError` if the terminal lacks
+/// usable kitty graphics animation or cannot report its pixel size. A probe
+/// that times out raises `TimeoutError`.
+///
+/// `scale` is the canvas pixel size in terminal pixels, at least 1. Larger
+/// values reduce the number of pixels to draw. `max_fps` limits the frame rate
+/// (at least 1, or None for no limit). Set `continuous=False` for on-demand
+/// drawing or `show_fps=True` to display the frame rate. Properties of the same
+/// names change these three while the window is open. `background` is the
+/// 0x00RRGGBB color around the canvas, from 0x000000 to 0xFFFFFF. Values out of
+/// range raise `ValueError`.
+///
+/// Once the window is closed, `next_event` returns None and the other methods
+/// and properties raise `ValueError`.
 #[pyclass(module = "kitbuf")]
 struct Window {
     inner: Option<NativeWindow>,
@@ -111,7 +130,7 @@ impl Window {
         self.close(py);
     }
 
-    /// Restore the terminal. Calling close again is harmless.
+    /// Restore the terminal. Calling this again is harmless.
     fn close(&mut self, py: Python<'_>) {
         let window = self.inner.take();
         py.detach(move || drop(window));
@@ -125,8 +144,9 @@ impl Window {
         self.next_event(py)
     }
 
-    /// Wait for the next event, or return None once the window has closed.
-    /// A terminal failure raises OSError.
+    /// Wait for an `Event` variant, or return None once the window has closed.
+    ///
+    /// Raises `OSError` if the terminal fails, which also closes the window.
     fn next_event(&mut self, py: Python<'_>) -> PyResult<Option<Event>> {
         let Some(window) = self.inner.as_mut() else {
             return Ok(None);
@@ -134,19 +154,22 @@ impl Window {
         Ok(wait(py, || window.try_next_event())??.map(Into::into))
     }
 
-    /// Canvas size (width, height) in pixels.
+    /// The canvas width and height in pixels.
     #[getter]
     fn size(&self) -> PyResult<(usize, usize)> {
         Ok(self.inner()?.size())
     }
 
-    /// Terminal size (columns, rows) in text cells.
+    /// The terminal width and height in text cells.
     #[getter]
     fn cells(&self) -> PyResult<(i32, i32)> {
         Ok(self.inner()?.cells())
     }
 
-    /// Size of a canvas pixel in terminal pixels.
+    /// The canvas pixel size in terminal pixels.
+    ///
+    /// Setting it resizes the canvas. A change in canvas dimensions produces an
+    /// `Event.Resize`.
     #[getter]
     fn scale(&self) -> PyResult<u32> {
         Ok(self.inner()?.scale())
@@ -159,7 +182,7 @@ impl Window {
         Ok(())
     }
 
-    /// Whether the frame rate counter is visible.
+    /// Whether the frame rate counter shows in the lower right corner.
     #[getter]
     fn show_fps(&self) -> PyResult<bool> {
         Ok(self.inner()?.show_fps())
@@ -171,7 +194,9 @@ impl Window {
         Ok(())
     }
 
-    /// Whether redraw events arrive continuously rather than on demand.
+    /// Whether redraw events arrive continuously for animation.
+    ///
+    /// Set it to False to redraw only after `request_redraw` or a resize.
     #[getter]
     fn continuous(&self) -> PyResult<bool> {
         self.inner()?;
@@ -185,24 +210,32 @@ impl Window {
         Ok(())
     }
 
-    /// Request a redraw when drawing on demand.
+    /// Request a redraw when drawing on demand. A resize also requests a redraw.
     fn request_redraw(&mut self) -> PyResult<()> {
         self.inner_mut()?.request_redraw();
         Ok(())
     }
 
-    /// Most recent mouse position (x, y) in canvas pixels, or None.
+    /// The latest pointer position in canvas pixels, or None before the first mouse event.
     #[getter]
     fn mouse_pos(&self) -> PyResult<Option<(f32, f32)>> {
         Ok(self.inner()?.mouse_pos())
     }
 
-    /// Whether a key is held. Names match the key attribute of Event.Key.
+    /// Return whether a key is held. Pass a name from `Event.Key.key`.
+    ///
+    /// Pass a character such as `"a"` or a name such as `Keys.SHIFT`. An
+    /// unknown name, including an uppercase character, raises `ValueError`.
+    /// Held keys are tracked on terminals with key release reporting.
     fn is_key_down(&self, key: &str) -> PyResult<bool> {
         Ok(self.inner()?.is_key_down(events::parse_key(key)?))
     }
 
-    /// Draw styled terminal text at a zero-based column and row for the next frame.
+    /// Overlay styled text for the next frame, starting at a zero-based cell.
+    ///
+    /// Draw the text before each `present` that should show it. The terminal
+    /// clips the text at the grid edges. Colors are 0x00RRGGBB values from
+    /// 0x000000 to 0xFFFFFF.
     #[pyo3(signature = (col, row, text, *, fg=None, bg=None, bold=false, dim=false, italic=false, underline=false, reverse=false))]
     #[expect(
         clippy::too_many_arguments,
@@ -247,14 +280,31 @@ impl Window {
         Ok(())
     }
 
-    /// Open an OK / Cancel dialog. Its result arrives as Event.Dialog.
+    /// Show an OK / Cancel dialog. It consumes key and mouse input until answered with `Event.Dialog`.
     fn dialog(&mut self, message: &str) -> PyResult<()> {
         self.inner_mut()?.dialog(message);
         Ok(())
     }
 
-    /// Present C-contiguous pixels of four bytes each, in "bgra" (native-endian
-    /// 0x00RRGGBB) or "rgba" byte order.
+    /// Show a full frame from a C-contiguous buffer, in row order from the top left.
+    ///
+    /// Pass native-endian uint32 pixels shaped `(height, width)` or
+    /// `(width * height,)`. Byte buffers can be flat or shaped
+    /// `(height, width * 4)` or `(height, width, 4)`. Wait for this call to
+    /// return before another thread writes to the buffer.
+    ///
+    /// `order` tells how each pixel's four bytes hold its color:
+    ///
+    /// - `"bgra"` (the default): native-endian 0x00RRGGBB words, as `rgb`
+    ///   makes them. On supported platforms these are the bytes blue, green,
+    ///   red and unused, as in Pycairo's RGB24 and Skia's BGRA8888 surfaces.
+    /// - `"rgba"`: the bytes red, green, blue and alpha, as in Matplotlib's
+    ///   `buffer_rgba()` and NumPy arrays of Pillow or imageio images. Alpha
+    ///   is ignored. Converting the pixels costs a pass over the frame.
+    ///
+    /// Raises `TypeError` for other element types or byte orders, `BufferError`
+    /// for a buffer that is not C-contiguous, and `ValueError` when the shape
+    /// or size does not match the canvas or `order` is unknown.
     #[pyo3(signature = (pixels, *, order="bgra"))]
     fn present(&mut self, pixels: &Bound<'_, PyAny>, order: &str) -> PyResult<()> {
         let rgba = match order {
@@ -292,7 +342,9 @@ fn wait<T: Send>(
     }
 }
 
-/// Pack three color components into 0x00RRGGBB.
+/// Pack red, green and blue components (each 0–255) into a 0x00RRGGBB pixel.
+///
+/// A component outside that range raises `ValueError`.
 #[pyfunction]
 fn rgb(r: i64, g: i64, b: i64) -> PyResult<u32> {
     let component =
