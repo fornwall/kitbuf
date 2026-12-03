@@ -1,6 +1,6 @@
 from collections.abc import Buffer
 from types import TracebackType
-from typing import Literal, Never, Self, final
+from typing import Literal, Self, final
 
 from typing_extensions import disjoint_base
 
@@ -40,9 +40,21 @@ def rgb(r: int, g: int, b: int) -> int:
 
 @final
 class Mods:
-    """Modifier keys held during a key or mouse event."""
+    """Modifier keys held during a key or mouse event.
 
-    def __new__(cls, _unconstructible: Never) -> Never: ...
+    Construct one to build events for tests, such as
+    `Event.Key("c", mods=Mods(ctrl=True))`. In a `case`, a pattern such as
+    `Mods(ctrl=True)` matches whatever other modifiers are also held.
+    """
+
+    def __new__(
+        cls,
+        *,
+        shift: bool = False,
+        ctrl: bool = False,
+        alt: bool = False,
+        super_key: bool = False,
+    ) -> Self: ...
     @property
     def shift(self) -> bool:
         """Whether Shift is held."""
@@ -109,11 +121,18 @@ class Event:
 
     @final
     class Key(Event):
-        """A key changed state. For example, `case Event.Key(key="q", state="press")`."""
+        """A key changed state. For example, `case Event.Key(key="q", state="press")`.
+
+        When constructing one, `state` defaults to `"press"` and `mods` to `Mods()`.
+        """
 
         __match_args__ = ("key", "state", "text", "mods")
         def __new__(
-            cls, key: str, state: KeyState, text: str | None, mods: Mods
+            cls,
+            key: str,
+            state: KeyState = ...,
+            text: str | None = None,
+            mods: Mods = ...,
         ) -> Self: ...
         @property
         def key(self) -> str:
@@ -135,7 +154,10 @@ class Event:
 
     @final
     class Mouse(Event):
-        """The pointer moved, a button changed state, or the wheel scrolled."""
+        """The pointer moved, a button changed state, or the wheel scrolled.
+
+        When constructing one, `mods` defaults to `Mods()`.
+        """
 
         __match_args__ = ("kind", "x", "y", "col", "row", "button", "dx", "dy", "mods")
         def __new__(
@@ -143,12 +165,12 @@ class Event:
             kind: MouseKind,
             x: float,
             y: float,
-            col: int,
-            row: int,
-            button: Button | None,
-            dx: float,
-            dy: float,
-            mods: Mods,
+            col: int = 0,
+            row: int = 0,
+            button: Button | None = None,
+            dx: float = 0.0,
+            dy: float = 0.0,
+            mods: Mods = ...,
         ) -> Self: ...
         @property
         def kind(self) -> MouseKind:

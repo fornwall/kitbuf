@@ -7,6 +7,7 @@ from kitbuf import (
     Button,
     Event,
     KeyState,
+    Mods,
     MouseKind,
     PixelOrder,
     Window,
@@ -78,6 +79,17 @@ def present_image(window: Window, image: bytes, order: PixelOrder = "rgba") -> N
     window.present(image, order=order)
 
 
+def handle_constructed_events() -> None:
+    key = Event.Key("c", mods=Mods(ctrl=True))
+    assert_type(key, Event.Key)
+    assert_type(key.mods.super_key, bool)
+    handle(key)
+    handle(Event.Key("a", "release", "a", Mods(shift=True, super_key=True)))
+    handle(Event.Mouse("press", 12.5, 3, button="left"))
+    handle(Event.Mouse("scroll", 0, 0, 0, 0, None, 0, -1, Mods(alt=True)))
+    handle(Event.Resize(80, 24))
+
+
 def invalid_calls(window: Window, key: Event.Key) -> None:
     # Each ignore must suppress an error in both checkers.
     # pyrefly: ignore[bad-argument-type]
@@ -92,3 +104,5 @@ def invalid_calls(window: Window, key: Event.Key) -> None:
     key.button  # ty: ignore[missing-attribute]
     # pyrefly: ignore[bad-assignment]
     _button: Button = "wheel"  # ty: ignore[invalid-assignment]
+    # pyrefly: ignore[bad-argument-count]
+    Mods(True)  # ty: ignore[too-many-positional-arguments]

@@ -167,6 +167,34 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(run_child(self, probe), "unexpected end of file\nNone\n")
 
 
+class EventTests(unittest.TestCase):
+    def test_construct_events(self):
+        # Programs build events to test their handlers.
+        key = kitbuf.Event.Key("c", mods=kitbuf.Mods(ctrl=True))
+        self.assertEqual((key.key, key.state, key.text), ("c", "press", None))
+        mods = key.mods
+        self.assertEqual((mods.shift, mods.ctrl, mods.alt, mods.super_key), (False, True, False, False))
+        match key:
+            case kitbuf.Event.Key("c", "press", None, kitbuf.Mods(ctrl=True)):
+                pass
+            case _:
+                self.fail(f"{key} does not match")
+        # A Mods pattern ignores the modifiers it leaves out.
+        match kitbuf.Mods(ctrl=True, shift=True):
+            case kitbuf.Mods(ctrl=True):
+                pass
+            case mods:
+                self.fail(f"{mods} does not match")
+        mouse = kitbuf.Event.Mouse("move", 1.5, 2)
+        self.assertEqual((mouse.x, mouse.y, mouse.col, mouse.row), (1.5, 2.0, 0, 0))
+        self.assertEqual((mouse.button, mouse.dx, mouse.dy, mouse.mods.shift), (None, 0, 0, False))
+        self.assertTrue(kitbuf.Mods(super_key=True).super_key)
+        with self.assertRaises(TypeError):
+            kitbuf.Mods(True)
+        with self.assertRaisesRegex(TypeError, "'supr'"):
+            kitbuf.Mods(supr=True)
+
+
 class WindowTests(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(TemporaryDirectory())

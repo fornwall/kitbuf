@@ -3,12 +3,26 @@ use pyo3::{exceptions::PyValueError, prelude::*};
 
 /// Modifier keys held during a keyboard or mouse event.
 #[pyclass(module = "kitbuf", frozen, get_all, from_py_object)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Mods {
     shift: bool,
     ctrl: bool,
     alt: bool,
     super_key: bool,
+}
+
+#[pymethods]
+impl Mods {
+    #[new]
+    #[pyo3(signature = (*, shift=false, ctrl=false, alt=false, super_key=false))]
+    const fn new(shift: bool, ctrl: bool, alt: bool, super_key: bool) -> Self {
+        Self {
+            shift,
+            ctrl,
+            alt,
+            super_key,
+        }
+    }
 }
 
 impl From<kitbuf_core::Mods> for Mods {
@@ -37,12 +51,14 @@ pub enum Event {
         ok: bool,
     },
     Wake {},
+    #[pyo3(constructor = (key, state=String::from("press"), text=None, mods=Mods::default()))]
     Key {
         key: String,
         state: String,
         text: Option<String>,
         mods: Mods,
     },
+    #[pyo3(constructor = (kind, x, y, col=0, row=0, button=None, dx=0.0, dy=0.0, mods=Mods::default()))]
     Mouse {
         kind: String,
         x: f32,

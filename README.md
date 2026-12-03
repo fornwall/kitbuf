@@ -237,6 +237,12 @@ if __name__ == "__main__":
   Annotate event handlers with `WindowEvent`, the union of these variants, so
   type checkers can confirm that a `match` covers them all. `KeyState`,
   `MouseKind` and `Button` name the string values of event fields.
+- Key and mouse events carry the held modifiers as `Mods` (`shift`, `ctrl`,
+  `alt` and `super_key`). A pattern such as `mods=Mods(ctrl=True)` matches
+  whatever other modifiers are also held, so put a case for Ctrl+Shift before
+  one for Ctrl. To test a handler, construct the events it receives, such as
+  `Event.Key("c", mods=Mods(ctrl=True))` or
+  `Event.Mouse("press", 10, 20, button="left")`.
 - On `Event.Redraw`, use `window.size` for the canvas width and height in
   pixels. Draw into your buffer and call `window.present(pixels)`. Resize the
   buffer when the canvas size changes.
