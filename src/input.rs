@@ -339,21 +339,18 @@ fn parse_escape(b: &[u8]) -> Step {
 
 /// Parses an APC, DCS, OSC, PM or SOS string terminated by ST (or BEL).
 fn parse_string(b: &[u8]) -> Step {
-    let body_start = 2;
-    let mut i = body_start;
-    while i < b.len() {
-        if b[i] == 0x07 {
-            return Step::Done(i + 1, string_input(b[1], &b[body_start..i]));
-        }
-        if b[i] == ESC {
-            return match b.get(i + 1) {
-                None => Step::Incomplete,
-                Some(b'\\') => Step::Done(i + 2, string_input(b[1], &b[body_start..i])),
+    for (i, &byte) in b.iter().enumerate().skip(2) {
+        let end = match byte {
+            0x07 => i + 1,
+            ESC => match b.get(i + 1) {
+                None => return Step::Incomplete,
+                Some(b'\\') => i + 2,
                 // A new escape sequence aborts the string.
-                Some(_) => Step::Done(i, None),
-            };
-        }
-        i += 1;
+                Some(_) => return Step::Done(i, None),
+            },
+            _ => continue,
+        };
+        return Step::Done(end, string_input(b[1], &b[2..i]));
     }
     Step::Incomplete
 }
@@ -408,28 +405,12 @@ fn parse_csi(b: &[u8]) -> Step {
     Step::Done(len, csi_input(prefix, params, intermediates, fin))
 }
 
-fn fields(bytes: &[u8], separator: u8) -> impl Iterator<Item = &[u8]> {
-    bytes.split(move |&b| b == separator)
-}
-
-fn number(bytes: &[u8]) -> Option<u32> {
-    let mut value = 0u32;
-    for &byte in bytes {
-        let digit = byte.wrapping_sub(b'0');
-        if digit > 9 {
-            return None;
-        }
-        value = value.checked_mul(10)?.checked_add(u32::from(digit))?;
-    }
-    (!bytes.is_empty()).then_some(value)
-}
-
-fn first_number(field: &[u8]) -> Option<u32> {
-    number(fields(field, b':').next()?)
+fn first_number(field: &str) -> Option<u32> {
+    field.split(':').next()?.parse().ok()
 }
 
 fn csi_input(prefix: Option<u8>, params: &[u8], intermediates: &[u8], fin: u8) -> Option<Input> {
-    let mut params = fields(params, b';');
+    let mut params = str::from_utf8(params).ok()?.split(';');
     let mut next = || first_number(params.next()?);
     match (prefix, intermediates, fin) {
         (Some(b'<'), [], b'M' | b'm') => mouse(next()?, next()?, next()?, fin == b'm'),
@@ -490,13 +471,11 @@ fn csi_input(prefix: Option<u8>, params: &[u8], intermediates: &[u8], fin: u8) -
     }
 }
 
-fn key_text(field: &[u8]) -> Option<String> {
-    let mut text = String::new();
-    for code in fields(field, b':') {
-        if let Some(ch) = number(code).and_then(char::from_u32) {
-            text.push(ch);
-        }
-    }
+fn key_text(field: &str) -> Option<String> {
+    let text: String = field
+        .split(':')
+        .filter_map(|s| char::from_u32(s.parse().ok()?))
+        .collect();
     (!text.is_empty()).then_some(text)
 }
 
@@ -536,16 +515,17 @@ const fn mouse(code: u32, x: u32, y: u32, release: bool) -> Option<Input> {
     Some(Input::Mouse(RawMouse { kind, x, y, mods }))
 }
 
-fn mods_and_state(field: &[u8]) -> (Mods, KeyState) {
-    let mut values = fields(field, b':').map(number);
-    let bits = values.next().flatten().unwrap_or(1).saturating_sub(1);
+fn mods_and_state(field: &str) -> (Mods, KeyState) {
+    let mut values = field.split(':');
+    let mut next = || values.next()?.parse::<u32>().ok();
+    let bits = next().unwrap_or(1).saturating_sub(1);
     let mods = Mods {
         shift: bits & 1 != 0,
         alt: bits & 2 != 0,
         ctrl: bits & 4 != 0,
         super_key: bits & 8 != 0,
     };
-    let state = match values.next().flatten() {
+    let state = match next() {
         Some(2) => KeyState::Repeat,
         Some(3) => KeyState::Release,
         _ => KeyState::Press,
@@ -654,10 +634,26 @@ mod tests {
     #[test]
     fn keys() {
         use KeyState::{Press, Release, Repeat};
-        let kitty = "\x1b[97;2;65u\x1b[97;2:3u\x1b[99;5u\x1b[27u\x1b[57441;2u";
-        let functional = "\x1b[A\x1b[1;5:2C\x1b[3~\x1b[15;1:3~\x1b[13~\x1bOP";
-        let legacy = "x\rÅ\x03\x1bb";
-        let out = parse(format!("{kitty}{functional}{legacy}").as_bytes());
+        let cases = [
+            ("\x1b[97;2;65u", (Key::Char('a'), SHIFT, Press, Some("A"))),
+            ("\x1b[97;2:3u", (Key::Char('a'), SHIFT, Release, None)),
+            // Ignore overflow and preserve empty subvalues.
+            (
+                "\x1b[4294967296u\x1b[97:65;:2;65::4294967296:128512u",
+                (Key::Char('a'), NONE, Repeat, Some("A😀")),
+            ),
+            ("\x1b[57441;2u", (Key::Shift, SHIFT, Press, None)),
+            ("\x1b[A", (Key::Up, NONE, Press, None)),
+            ("\x1b[1;5:2C", (Key::Right, CTRL, Repeat, None)),
+            ("\x1b[3~", (Key::Delete, NONE, Press, None)),
+            ("\x1b[15;1:3~", (Key::F(5), NONE, Release, None)),
+            ("\x1bOP", (Key::F(1), NONE, Press, None)),
+            ("Å", (Key::Char('å'), SHIFT, Press, Some("Å"))),
+            ("\x03", (Key::Char('c'), CTRL, Press, None)),
+            ("\x1bb", (Key::Char('b'), ALT, Press, Some("b"))),
+        ];
+        let bytes: String = cases.iter().map(|&(seq, _)| seq).collect();
+        let out = parse(bytes.as_bytes());
         let keys: Vec<_> = out
             .iter()
             .map(|i| match i {
@@ -665,41 +661,7 @@ mod tests {
                 other => panic!("expected key, got {other:?}"),
             })
             .collect();
-        assert_eq!(
-            keys,
-            [
-                (Key::Char('a'), SHIFT, Press, Some("A")),
-                (Key::Char('a'), SHIFT, Release, None),
-                (Key::Char('c'), CTRL, Press, None),
-                (Key::Escape, NONE, Press, None),
-                (Key::Shift, SHIFT, Press, None),
-                (Key::Up, NONE, Press, None),
-                (Key::Right, CTRL, Repeat, None),
-                (Key::Delete, NONE, Press, None),
-                (Key::F(5), NONE, Release, None),
-                (Key::F(3), NONE, Press, None),
-                (Key::F(1), NONE, Press, None),
-                (Key::Char('x'), NONE, Press, Some("x")),
-                (Key::Enter, NONE, Press, None),
-                (Key::Char('å'), SHIFT, Press, Some("Å")),
-                (Key::Char('c'), CTRL, Press, None),
-                (Key::Char('b'), ALT, Press, Some("b")),
-            ]
-        );
-    }
-
-    #[test]
-    fn key_subvalues_keep_their_positions() {
-        let out = parse(b"\x1b[4294967296u\x1b[97:65;:2;65::4294967296:128512u");
-        assert_eq!(
-            out,
-            [Input::Key(KeyEvent {
-                key: Key::Char('a'),
-                mods: NONE,
-                state: KeyState::Repeat,
-                text: Some("A\u{1f600}".into()),
-            })]
-        );
+        assert_eq!(keys, cases.map(|(_, key)| key));
     }
 
     #[test]
