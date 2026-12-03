@@ -1,3 +1,20 @@
 site_name: kitbuf for Python
 site_dir: target/python-docs
 theme: readthedocs
+nav:
+  - Getting started: index.md
+  - API reference: api.md
+plugins:
+  - search
+  - mkdocstrings:
+      custom_templates: docs/.templates
+      handlers:
+        python:
+          paths: [src]
+          options:
+            allow_inspection: false
+            members_order: source
+            show_root_heading: true
+            show_root_full_path: false
+            show_signature_annotations: true
+            show_source: false

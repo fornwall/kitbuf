@@ -39,6 +39,18 @@ class WindowTests(unittest.TestCase):
         # Cairo RGB24 and opaque BGRA can set the unused high byte.
         words = array("I", [color | 0xFF000000] * 8)
         raw = words.tobytes()
+        calls = []
+
+        class Exporter:
+            def __buffer__(self, flags):
+                calls.append("acquire")
+                return memoryview(raw)
+
+            def __release_buffer__(self, view):
+                calls.append("release")
+                view.release()
+
+        exporter = Exporter()
         samples = {
             "read-only bytes": raw,
             "writable bytearray": bytearray(raw),
@@ -48,12 +60,15 @@ class WindowTests(unittest.TestCase):
             "2D byte rows": memoryview(raw).cast("B", (2, 16)),
             "2D uint32": memoryview(raw).cast("I", (2, 4)),
             "3D native bytes": memoryview(raw).cast("B", (2, 4, 4)),
+            "Python buffer exporter": exporter,
         }
         for label, pixels in samples.items():
             with self.subTest(label=label), kitbuf.Window(scale=1, max_fps=0) as window:
                 self.assertIsInstance(window.next_event(), kitbuf.Event.Redraw)
                 self.assertEqual(window.size(), (4, 2))
                 window.present(pixels)
+                if pixels is exporter:
+                    self.assertEqual(calls, ["acquire", "release"])
                 self.assertIsNone(window.next_event())
                 data = self.snapshot.read_bytes()
                 self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")

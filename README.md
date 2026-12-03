@@ -13,7 +13,7 @@ streams, so it works over SSH.
 Unix only. Requires a terminal with kitty graphics animation support, such as Ghostty,
 kitty or Rex. Opening a window in an unsupported terminal raises an error.
 
-Wheels are available for standard CPython 3.11+ and free-threaded CPython 3.14+ on
+Wheels are available for standard CPython 3.13+ and free-threaded CPython 3.14+ on
 Linux (x86-64 and AArch64) and macOS (Apple Silicon).
 
 ```sh
@@ -36,7 +36,7 @@ or inspect it below:
 ```python
 #!/usr/bin/env -S uv run --script
 # /// script
-# requires-python = ">=3.11"
+# requires-python = ">=3.13"
 # dependencies = ["kitbuf==0.6.0", "matplotlib>=3.10.7,<4", "numpy>=2.3.3,<3"]
 # ///
 
@@ -111,6 +111,7 @@ class WaveDemo:
             color=color,
             track_color=PANEL,
         )
+        slider.drawon = False  # The window redraws after input.
         slider.label.set_color(FOREGROUND)
         slider.valtext.set_color(FOREGROUND)
         return slider
@@ -118,6 +119,7 @@ class WaveDemo:
     def button(self, label, left, callback):
         axes = self.figure.add_axes((left, 0.08, 0.16, 0.05))
         button = Button(axes, label, color=PANEL, hovercolor="#263a59")
+        button.drawon = False
         button.label.set_color(FOREGROUND)
         button.on_clicked(callback)
         return button
@@ -164,9 +166,8 @@ class WaveDemo:
         for line, values in zip(self.lines, (fundamental, harmonic, fundamental + harmonic)):
             line.set_ydata(values)
         self.canvas.draw()
-        # Agg gives RGBA bytes. kitbuf expects blue, green, red, unused.
-        rgba = np.asarray(self.canvas.buffer_rgba())
-        return np.ascontiguousarray(rgba[:, :, [2, 1, 0, 3]])
+        # Read each RGBA pixel as 0xRRGGBBAA, then drop alpha for kitbuf.
+        return np.frombuffer(self.canvas.buffer_rgba(), dtype=">u4") >> 8
 
 
 def main():

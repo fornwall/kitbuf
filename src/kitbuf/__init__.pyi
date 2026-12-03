@@ -1,76 +1,110 @@
+from collections.abc import Buffer
 from types import TracebackType
 from typing import Literal, Never, Self, final
 
-from _typeshed import ReadableBuffer
 from typing_extensions import disjoint_base
 
 __all__ = ["Event", "Mods", "Window", "rgb"]
 
-_KeyState = Literal["press", "repeat", "release"]
-_MouseKind = Literal["press", "release", "move", "scroll"]
-_Button = Literal["left", "middle", "right", "back", "forward"]
+type _KeyState = Literal["press", "repeat", "release"]
+type _MouseKind = Literal["press", "release", "move", "scroll"]
+type _Button = Literal["left", "middle", "right", "back", "forward"]
 
-def rgb(r: int, g: int, b: int) -> int: ...
+def rgb(r: int, g: int, b: int) -> int:
+    """Pack red, green and blue components (each 0–255) into a 0x00RRGGBB pixel."""
 
 @final
 class Mods:
+    """Modifier keys held during a key or mouse event."""
+
     def __new__(cls, _unconstructible: Never) -> Never: ...
     @property
-    def shift(self) -> bool: ...
+    def shift(self) -> bool:
+        """Whether Shift is held."""
     @property
-    def ctrl(self) -> bool: ...
+    def ctrl(self) -> bool:
+        """Whether Control is held."""
     @property
-    def alt(self) -> bool: ...
+    def alt(self) -> bool:
+        """Whether Alt (Option) is held."""
     @property
-    def super_key(self) -> bool: ...
+    def super_key(self) -> bool:
+        """Whether Super (Command or Windows) is held."""
 
 @disjoint_base
 class Event:
+    """Match the event returned by a window against one of its six variants."""
+
     @final
     class Redraw(Event):
+        """On `case Event.Redraw()`, draw and present a frame at the current canvas size."""
+
         __match_args__ = ()
         def __new__(cls) -> Self: ...
 
     @final
     class Resize(Event):
+        """The canvas changed size. Resize your pixel buffer before the next presentation."""
+
         __match_args__ = ("width", "height")
         def __new__(cls, width: int, height: int) -> Self: ...
         @property
-        def width(self) -> int: ...
+        def width(self) -> int:
+            """New canvas width in pixels."""
         @property
-        def height(self) -> int: ...
+        def height(self) -> int:
+            """New canvas height in pixels."""
 
     @final
     class Focus(Event):
+        """The terminal gained or lost focus. Losing focus clears the held keys."""
+
         __match_args__ = ("focused",)
         def __new__(cls, focused: bool) -> Self: ...
         @property
-        def focused(self) -> bool: ...
+        def focused(self) -> bool:
+            """True when the terminal gained focus."""
 
     @final
     class Dialog(Event):
+        """The user answered the active dialog. Match `case Event.Dialog(ok=True)` for OK."""
+
         __match_args__ = ("ok",)
         def __new__(cls, ok: bool) -> Self: ...
         @property
-        def ok(self) -> bool: ...
+        def ok(self) -> bool:
+            """True for OK, False for Cancel."""
 
     @final
     class Key(Event):
+        """A key changed state. For example, `case Event.Key(key="q", state="press")`."""
+
         __match_args__ = ("key", "state", "text", "mods")
         def __new__(
             cls, key: str, state: _KeyState, text: str | None, mods: Mods
         ) -> Self: ...
         @property
-        def key(self) -> str: ...
+        def key(self) -> str:
+            """The unshifted key name.
+
+            Character keys use the character itself, such
+            as `"a"` or `" "`. Named keys include `"enter"`, `"escape"`, `"left"`,
+            `"page_up"` and `"f1"` through `"f35"`. Other codes use `"other:<code>"`.
+            """
         @property
-        def state(self) -> _KeyState: ...
+        def state(self) -> _KeyState:
+            """One of `"press"`, `"repeat"` or `"release"`."""
         @property
-        def text(self) -> str | None: ...
+        def text(self) -> str | None:
+            """Text produced by this key, when available. Shift+A can produce `"A"`."""
         @property
-        def mods(self) -> Mods: ...
+        def mods(self) -> Mods:
+            """Modifiers held during the event."""
 
     @final
     class Mouse(Event):
+        """The pointer moved, a button changed state, or the wheel scrolled."""
+
         __match_args__ = ("kind", "x", "y", "col", "row", "button", "dx", "dy", "mods")
         def __new__(
             cls,
@@ -85,28 +119,52 @@ class Event:
             mods: Mods,
         ) -> Self: ...
         @property
-        def kind(self) -> _MouseKind: ...
+        def kind(self) -> _MouseKind:
+            """One of `"press"`, `"release"`, `"move"` or `"scroll"`."""
         @property
-        def x(self) -> float: ...
+        def x(self) -> float:
+            """Horizontal canvas position in pixels, measured from the left."""
         @property
-        def y(self) -> float: ...
+        def y(self) -> float:
+            """Vertical canvas position in pixels, measured from the top."""
         @property
-        def col(self) -> int: ...
+        def col(self) -> int:
+            """Zero-based terminal column under the pointer."""
         @property
-        def row(self) -> int: ...
+        def row(self) -> int:
+            """Zero-based terminal row under the pointer."""
         @property
-        def button(self) -> _Button | None: ...
-        @property
-        def dx(self) -> float: ...
-        @property
-        def dy(self) -> float: ...
-        @property
-        def mods(self) -> Mods: ...
+        def button(self) -> _Button | None:
+            """Button pressed or released, or None for motion and scrolling.
 
-_WindowEvent = Event.Redraw | Event.Resize | Event.Key | Event.Mouse | Event.Focus | Event.Dialog
+            Possible names are `"left"`, `"middle"`, `"right"`, `"back"` and `"forward"`.
+            """
+        @property
+        def dx(self) -> float:
+            """Horizontal wheel steps. Negative scrolls left."""
+        @property
+        def dy(self) -> float:
+            """Vertical wheel steps. Negative scrolls up."""
+        @property
+        def mods(self) -> Mods:
+            """Modifiers held during the event."""
+
+type _WindowEvent = Event.Redraw | Event.Resize | Event.Key | Event.Mouse | Event.Focus | Event.Dialog
 
 @final
 class Window:
+    """A full-screen pixel canvas in the terminal.
+
+    Use `with Window(...) as window` to restore the terminal on exit. Iterate over
+    the window for input and redraw events. Ctrl+C ends iteration. Opening a
+    window requires a terminal with support for kitty graphics animation.
+
+    `scale` is the canvas pixel size in terminal pixels. Larger values reduce the
+    number of pixels to draw. `max_fps` limits the frame rate (0 removes the
+    limit). Set `continuous=False` for on-demand drawing or `show_fps=True` to
+    display the frame rate. `background` is the 0x00RRGGBB color around the canvas.
+    """
+
     def __new__(
         cls,
         *,
@@ -124,13 +182,25 @@ class Window:
         traceback: TracebackType | None,
         /,
     ) -> None: ...
-    def close(self) -> None: ...
+    def close(self) -> None:
+        """Restore the terminal. Calling this again is harmless."""
     def __iter__(self) -> Self: ...
     def __next__(self) -> _WindowEvent: ...
-    def next_event(self) -> _WindowEvent | None: ...
-    def size(self) -> tuple[int, int]: ...
-    def cells(self) -> tuple[int, int]: ...
-    def present(self, pixels: ReadableBuffer) -> None: ...
+    def next_event(self) -> _WindowEvent | None:
+        """Wait for an `Event` variant, or return None on close or connection failure."""
+    def size(self) -> tuple[int, int]:
+        """Return the canvas width and height in pixels."""
+    def cells(self) -> tuple[int, int]:
+        """Return the terminal width and height in text cells."""
+    def present(self, pixels: Buffer) -> None:
+        """Show a full frame from a C-contiguous buffer, in row order from the top left.
+
+        Pass native-endian uint32 pixels (0x00RRGGBB) shaped `(height, width)`
+        or `(width * height,)`. Byte buffers can be flat or shaped
+        `(height, width * 4)` or `(height, width, 4)`. On little-endian
+        platforms each pixel consists of blue, green, red and one unused byte.
+        Wait for this call to return before another thread writes to the buffer.
+        """
     def text(
         self,
         col: int,
@@ -144,13 +214,30 @@ class Window:
         italic: bool = False,
         underline: bool = False,
         reverse: bool = False,
-    ) -> None: ...
-    def dialog(self, message: str) -> None: ...
-    def request_redraw(self) -> None: ...
-    def set_continuous(self, continuous: bool) -> None: ...
-    def scale(self) -> int: ...
-    def set_scale(self, scale: int) -> None: ...
-    def show_fps(self) -> bool: ...
-    def set_show_fps(self, show: bool) -> None: ...
-    def mouse_pos(self) -> tuple[float, float] | None: ...
-    def is_key_down(self, key: str) -> bool: ...
+    ) -> None:
+        """Overlay styled text for the next frame, starting at a zero-based cell.
+
+        Draw the text before each `present` that should show it. The terminal
+        clips the text at the grid edges. Colors are 0x00RRGGBB words.
+        """
+    def dialog(self, message: str) -> None:
+        """Show an OK / Cancel dialog. It consumes key and mouse input until answered with `Event.Dialog`."""
+    def request_redraw(self) -> None:
+        """Request a redraw when drawing on demand. A resize also requests a redraw."""
+    def set_continuous(self, continuous: bool) -> None:
+        """Enable continuous redraw events for animation or disable them for on-demand drawing."""
+    def scale(self) -> int:
+        """Return the canvas pixel size in terminal pixels."""
+    def set_scale(self, scale: int) -> None:
+        """Change the pixel size. A change in canvas dimensions produces an `Event.Resize`."""
+    def show_fps(self) -> bool:
+        """Return whether the frame rate counter is visible."""
+    def set_show_fps(self, show: bool) -> None:
+        """Show or hide the frame rate counter in the lower right corner."""
+    def mouse_pos(self) -> tuple[float, float] | None:
+        """Return the latest pointer position in canvas pixels, or None before the first mouse event."""
+    def is_key_down(self, key: str) -> bool:
+        """Return whether a key is held. Pass a name from `Event.Key.key`.
+
+        Held keys are tracked on terminals with key release reporting.
+        """

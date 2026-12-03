@@ -46,11 +46,16 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets
       - name: Test
         run: cargo test --locked --workspace
-      - name: Check documentation
+      - name: Check Rust documentation
         if: runner.os == 'Linux'
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --no-deps
+      - name: Build Python documentation
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install -r docs-requirements.txt
+          python -m mkdocs build --strict
 
   wheels:
     name: Python wheels (${{ matrix.target }})
@@ -75,18 +80,18 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: |
-            3.11
+            3.13
             3.14t
             3.15t
             3.15
-      - name: Build the CPython 3.11+ wheel
+      - name: Build the CPython 3.13+ wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           maturin-version: v1.16.0
           rust-toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
-          args: --release --locked --interpreter python3.11 --out dist ${{ matrix.sdist }}
+          args: --release --locked --interpreter python3.13 --out dist ${{ matrix.sdist }}
       - name: Build the CPython 3.14t and 3.15+ wheels
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
@@ -98,7 +103,7 @@ jobs:
       - name: Test installed wheels on standard and free-threaded CPython
         shell: bash
         run: |
-          for version in 3.11 3.14t 3.15t 3.15; do
+          for version in 3.13 3.14t 3.15t 3.15; do
             venv="$RUNNER_TEMP/kitbuf-$version"
             "python$version" -m venv "$venv"
             "$venv/bin/python" -m pip install --no-index --no-deps --only-binary=:all: --find-links dist kitbuf
@@ -111,6 +116,7 @@ jobs:
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         env:
           UV_FIND_LINKS: ${{ github.workspace }}/dist
+          UV_PYTHON: "3.13"
         run: |
           python -m pip install uv==0.13.12
           uv run --no-project --with pillow .github/scripts/check_matplotlib_example.py
@@ -118,7 +124,7 @@ jobs:
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         working-directory: ${{ runner.temp }}
         run: |
-          bin="$RUNNER_TEMP/kitbuf-3.11/bin"
+          bin="$RUNNER_TEMP/kitbuf-3.13/bin"
           "$bin/python" -m pip install ty==1.0.0 pyrefly==1.5.2
           cp "$GITHUB_WORKSPACE/tests/typing_api.py" .
           "$bin/ty" check --python "$bin/python" --error unused-ignore-comment typing_api.py
@@ -150,7 +156,7 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          for abi in cp311-abi3 cp314-cp314t cp315-abi3.abi3t; do
+          for abi in cp313-abi3 cp314-cp314t cp315-abi3.abi3t; do
             wheels=(dist/kitbuf-"${GITHUB_REF_NAME#v}"-"$abi"-*.whl)
             [[ ${#wheels[@]} == 3 ]]
           done

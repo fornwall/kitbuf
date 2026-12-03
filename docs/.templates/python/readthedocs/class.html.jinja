@@ -1,0 +1,12 @@
+{% extends "_base/class.html.jinja" %}
+{% block signature scoped %}
+  {# PyO3 classes expose their constructor through __new__. #}
+  {% set constructor = class.members.get("__new__") %}
+  {% if constructor and constructor.returns|string != "Never" %}
+    {% filter format_signature(constructor, config.line_length, annotations=false) %}
+      {{ class.path.removeprefix("kitbuf.") }}
+    {% endfilter %}
+  {% else %}
+    {{ super() }}
+  {% endif %}
+{% endblock %}
