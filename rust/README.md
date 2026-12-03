@@ -27,7 +27,7 @@ fn main() -> std::io::Result<()> {
         ..Default::default()
     })?;
     let mut t = 0u32;
-    while let Some(event) = window.next_event() {
+    while let Some(event) = window.next_event()? {
         match event {
             Event::Key(k) if k.key == Key::Escape => window.dialog("Quit?"),
             Event::Dialog { ok: true } => break,
@@ -51,15 +51,14 @@ fn main() -> std::io::Result<()> {
 ## API
 
 - `Window::open(options)`: Enter the alternate screen, until the window is dropped. `WindowOptions` fields: `scale` (default 2), `max_fps` (default 60), `continuous` (default true), `show_fps`, `background`.
-- `next_event()`: Waits for `Event::Redraw` (time to draw a frame), `Key` (press, repeat, release), `Mouse` (canvas pixel position), `Resize`, `Focus`, `Dialog` or `Wake`. `None` after ctrl+c.
+- `next_event()`: Waits for `Event::Redraw` (time to draw a frame), `Key` (press, repeat, release), `Mouse` (canvas pixel position), `Resize`, `Focus`, `Dialog` or `Wake`. `None` after ctrl+c, an error if the terminal fails.
 - `set_continuous(false)`, `request_redraw()`: Redraw only when asked, and use no CPU while waiting for input.
 - `size()`, `pixels()`: Canvas size and `0x00RRGGBB` pixels, kept between frames.
 - `is_key_down(key)`, `mouse_pos()`: Polled input state.
 - `text(col, row, text)`, `cells()`: Text over the canvas for the next frame, styled with `Text`, and the terminal size in cells.
 - `dialog(message)`: OK / Cancel dialog, answered with `Event::Dialog { ok }`.
 - `present()`: Show the frame drawn on `Event::Redraw`.
-- `waker()`: A `Waker`, whose `wake()` makes `next_event()` return `Event::Wake`, from any thread or a signal handler. Send data over your own channel and drain it on `Wake`.
-- `try_next_event()`, `try_present()`: Like `next_event()` and `present()`, but a signal ends their wait with `ErrorKind::Interrupted`, for programs that handle signals.
+- `waker()`: A `Waker`, whose `wake()` makes `next_event()` return `Event::Wake`, from any thread or a signal handler, which is how to respond to signals. Send data over your own channel and drain it on `Wake`.
 - `set_scale(scale)`, `set_show_fps(show)`: Change the pixel size or toggle the frame rate counter.
 
 ## Examples

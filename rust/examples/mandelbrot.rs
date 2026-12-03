@@ -367,7 +367,7 @@ fn main() -> std::io::Result<()> {
     let mut explorer = Explorer::new(window.size(), Some(0.0));
     // When the last frame was drawn, unless the explorer was resting.
     let mut last = None;
-    while let Some(event) = window.next_event() {
+    while let Some(event) = window.next_event()? {
         match event {
             Event::Key(k) if k.state != KeyState::Release => match k.key {
                 Key::Escape | Key::Char('q') if k.state == KeyState::Press => {

@@ -67,26 +67,35 @@ fn startup_and_batched_input_are_dispatched_in_order() {
         let key = Key::Char('a');
         for down in [true, false] {
             assert!(
-                matches!(window.next_event(), Some(Event::Key(k)) if k.key == key),
+                matches!(window.next_event().expect("the terminal works"), Some(Event::Key(k)) if k.key == key),
                 "expected key during startup"
             );
             assert_eq!(window.is_key_down(key), down, "key state at this event");
         }
         window.dialog("Continue?");
-        assert_eq!(window.next_event(), Some(Event::Dialog { ok: true }));
+        assert_eq!(
+            window.next_event().expect("the terminal works"),
+            Some(Event::Dialog { ok: true })
+        );
         for (width, height) in [(450, 322), (350, 322)] {
-            assert_eq!(window.next_event(), Some(Event::Resize { width, height }));
+            assert_eq!(
+                window.next_event().expect("the terminal works"),
+                Some(Event::Resize { width, height })
+            );
             assert_eq!(window.size(), (width, height));
         }
         for position in [(0.0, 0.0, 0, 0), (-2.0, 325.0, 0, 27)] {
-            let Some(Event::Mouse(mouse)) = window.next_event() else {
+            let Some(Event::Mouse(mouse)) = window.next_event().expect("the terminal works") else {
                 panic!("expected mouse event");
             };
             assert_eq!((mouse.x, mouse.y, mouse.col, mouse.row), position);
         }
-        assert_eq!(window.next_event(), Some(Event::Redraw));
+        assert_eq!(
+            window.next_event().expect("the terminal works"),
+            Some(Event::Redraw)
+        );
         window.present().expect("draw after answering dialog");
-        while window.next_event().is_some() {}
+        while window.next_event().expect("the terminal works").is_some() {}
         return;
     }
     let mut replies = REPLIES;
@@ -178,7 +187,7 @@ fn quit_with_a_full_output_queue() {
         // Both credits are in use. An application quit key interrupts present.
         window.present().expect("out-of-turn frame");
         assert!(
-            matches!(window.next_event(), Some(Event::Key(k)) if k.key == Key::Char('q')),
+            matches!(window.next_event().expect("the terminal works"), Some(Event::Key(k)) if k.key == Key::Char('q')),
             "quit was dispatched"
         );
         drop(window);
@@ -227,7 +236,7 @@ fn large_upload_waits_for_the_remote_terminal() {
             ..Default::default()
         })
         .expect("open window");
-        while let Some(event) = window.next_event() {
+        while let Some(event) = window.next_event().expect("the terminal works") {
             match event {
                 Event::Redraw => window.present().expect("present frame"),
                 Event::Key(_) => {
@@ -334,7 +343,11 @@ fn handle_signals() {
         ..Default::default()
     })
     .expect("open window");
-    assert_eq!(window.next_event(), Some(Event::Redraw), "the first frame");
+    assert_eq!(
+        window.next_event().expect("the terminal works"),
+        Some(Event::Redraw),
+        "the first frame"
+    );
     window.present().expect("the first frame is presented");
     let kind = window.try_next_event().err().map(|e| e.kind());
     assert_eq!(kind, Some(io::ErrorKind::Interrupted), "waiting for input");
@@ -345,10 +358,10 @@ fn handle_signals() {
         .present()
         .expect("the interrupted frame is presented");
     assert!(
-        matches!(window.next_event(), Some(Event::Key(k)) if k.key == Key::Char('a')),
+        matches!(window.next_event().expect("the terminal works"), Some(Event::Key(k)) if k.key == Key::Char('a')),
         "a signal ended the wait for input"
     );
-    while window.next_event().is_some() {}
+    while window.next_event().expect("the terminal works").is_some() {}
 }
 
 /// Changes the calling thread's mask for SIGUSR1, which the tests send to
@@ -391,14 +404,22 @@ fn wake_from_threads() {
         ..Default::default()
     })
     .expect("open window");
-    assert_eq!(window.next_event(), Some(Event::Redraw), "the first frame");
+    assert_eq!(
+        window.next_event().expect("the terminal works"),
+        Some(Event::Redraw),
+        "the first frame"
+    );
     window.present().expect("the first frame is presented");
 
     let waker = window.waker();
     let start = Instant::now();
     let delay = Duration::from_millis(100);
     let thread = wake_after(waker.clone(), delay);
-    assert_eq!(window.next_event(), Some(Event::Wake), "woken while idle");
+    assert_eq!(
+        window.next_event().expect("the terminal works"),
+        Some(Event::Wake),
+        "woken while idle"
+    );
     assert!(start.elapsed() >= delay, "the wait ended before the wake");
     thread.join().expect("the waking thread ends");
 
@@ -421,7 +442,7 @@ fn wake_from_threads() {
     let mut messages = 0;
     while messages < 1000 {
         assert_eq!(
-            window.next_event(),
+            window.next_event().expect("the terminal works"),
             Some(Event::Wake),
             "woken with messages"
         );
@@ -436,15 +457,23 @@ fn wake_from_threads() {
     for thread in threads {
         thread.join().expect("the waking thread ends");
     }
-    assert_eq!(window.next_event(), Some(Event::Wake), "one wake for many");
+    assert_eq!(
+        window.next_event().expect("the terminal works"),
+        Some(Event::Wake),
+        "one wake for many"
+    );
     window.request_redraw();
-    assert_eq!(window.next_event(), Some(Event::Redraw), "no second wake");
+    assert_eq!(
+        window.next_event().expect("the terminal works"),
+        Some(Event::Redraw),
+        "no second wake"
+    );
     window.text(0, 0, "all-woken");
     window.present().expect("the frame is presented");
 
     let idle_since = cpu_time();
     assert!(
-        matches!(window.next_event(), Some(Event::Key(k)) if k.key == Key::Char('a')),
+        matches!(window.next_event().expect("the terminal works"), Some(Event::Key(k)) if k.key == Key::Char('a')),
         "the key press ends the wait"
     );
     let cpu = cpu_time().saturating_sub(idle_since);
@@ -457,18 +486,22 @@ fn wake_from_threads() {
     window.set_continuous(true);
     let thread = wake_after(waker, delay);
     loop {
-        match window.next_event() {
+        match window.next_event().expect("the terminal works") {
             Some(Event::Redraw) => window.present().expect("the frame is presented"),
             Some(Event::Wake) => break,
             event => panic!("expected a frame or a wake, got {event:?}"),
         }
     }
     thread.join().expect("the waking thread ends");
-    assert_eq!(window.next_event(), Some(Event::Redraw), "drawing goes on");
+    assert_eq!(
+        window.next_event().expect("the terminal works"),
+        Some(Event::Redraw),
+        "drawing goes on"
+    );
     window.text(0, 1, "woken-while-drawing");
     window.present().expect("the frame is presented");
     window.set_continuous(false);
-    while window.next_event().is_some() {}
+    while window.next_event().expect("the terminal works").is_some() {}
 }
 
 #[test]
@@ -499,7 +532,7 @@ fn wake_stalled() {
     .expect("open window");
     for _ in 0..2 {
         assert_eq!(
-            window.next_event(),
+            window.next_event().expect("the terminal works"),
             Some(Event::Redraw),
             "a frame with room"
         );
@@ -512,7 +545,11 @@ fn wake_stalled() {
     let start = Instant::now();
     let delay = Duration::from_millis(100);
     let thread = wake_after(waker.clone(), delay);
-    assert_eq!(window.next_event(), Some(Event::Wake), "woken without room");
+    assert_eq!(
+        window.next_event().expect("the terminal works"),
+        Some(Event::Wake),
+        "woken without room"
+    );
     assert!(start.elapsed() >= delay, "the wait ended before the wake");
     thread.join().expect("the waking thread ends");
 
@@ -520,7 +557,7 @@ fn wake_stalled() {
     window.text(0, 0, "skipped-frame");
     window.present().expect("the wake skips the frame");
     assert_eq!(
-        window.next_event(),
+        window.next_event().expect("the terminal works"),
         Some(Event::Wake),
         "the wake comes after"
     );
@@ -546,7 +583,7 @@ fn show_window(continuous: bool) {
     })
     .expect("the window opens");
     let mut idle_since = None;
-    while let Some(event) = window.next_event() {
+    while let Some(event) = window.next_event().expect("the terminal works") {
         match event {
             Event::Redraw => {
                 window.pixels()[0] ^= 0xff_ffff;

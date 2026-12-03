@@ -440,7 +440,7 @@ fn main() -> std::io::Result<()> {
     // Time passed but not yet simulated.
     let mut lag = 0.0;
 
-    while let Some(event) = window.next_event() {
+    while let Some(event) = window.next_event()? {
         match event {
             Event::Key(k) if k.state == KeyState::Press => match k.key {
                 Key::Escape | Key::Char('q') => window.dialog("Leave the fireworks?"),

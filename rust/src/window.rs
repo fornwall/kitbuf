@@ -270,7 +270,7 @@ impl Window {
     }
 
     /// Waits for the next event, or returns `None` once ctrl+c has closed the
-    /// window or the terminal has failed.
+    /// window.
     ///
     /// Input comes first. [`Event::Redraw`] follows when no input is waiting,
     /// a frame is wanted (see [`set_continuous`](Self::set_continuous)), the
@@ -278,22 +278,27 @@ impl Window {
     /// frames. So frames are drawn from the freshest input, and over a slow
     /// link the frame rate drops instead of latency building up.
     ///
-    /// Signals do not end the wait. See [`try_next_event`](Self::try_next_event).
-    pub fn next_event(&mut self) -> Option<Event> {
-        retry(|| self.try_next_event()).ok().flatten()
+    /// Signals do not end the wait. To respond to one, let its handler call
+    /// [`Waker::wake`].
+    ///
+    /// # Errors
+    ///
+    /// Fails if the terminal fails, which closes the window: later calls
+    /// return `None`.
+    pub fn next_event(&mut self) -> io::Result<Option<Event>> {
+        retry(|| self.try_next_event())
     }
 
     /// Like [`next_event`](Self::next_event), but a signal ends the wait
-    /// with [`io::ErrorKind::Interrupted`]. Call it again to resume waiting.
-    ///
-    /// Use it to respond to signals, for example by checking a flag set by a
-    /// signal handler, such as one from `signal-hook`, before waiting again.
-    /// Or let the handler call [`Waker::wake`], and use `next_event`.
+    /// with [`io::ErrorKind::Interrupted`], after which a call resumes it.
+    /// For bindings, such as Python's, that run signal handlers of their
+    /// own between waits.
     ///
     /// # Errors
     ///
     /// Fails with `Interrupted` after a signal, and with the terminal's
     /// error when it fails, which closes the window.
+    #[doc(hidden)]
     pub fn try_next_event(&mut self) -> io::Result<Option<Event>> {
         loop {
             if !self.open {
@@ -420,8 +425,7 @@ impl Window {
     /// [`next_event`](Self::next_event) would for the frame rate limit and
     /// for the terminal to catch up with earlier frames. If input or a wake
     /// interrupts that wait, the frame is skipped and a fresh redraw is
-    /// requested.
-    /// Signals do not end the wait. See [`try_present`](Self::try_present).
+    /// requested. Signals do not end the wait.
     ///
     /// # Errors
     ///
@@ -432,12 +436,14 @@ impl Window {
 
     /// Like [`present`](Self::present), but a signal ends the wait with
     /// [`io::ErrorKind::Interrupted`]. The frame is kept: call it again to
-    /// resume waiting and then show it.
+    /// resume waiting and then show it. For bindings, like
+    /// [`try_next_event`](Self::try_next_event).
     ///
     /// # Errors
     ///
     /// Fails with `Interrupted` after a signal, and if the terminal can no
     /// longer be written to.
+    #[doc(hidden)]
     pub fn try_present(&mut self) -> io::Result<()> {
         if !self.open {
             return Ok(());
