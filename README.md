@@ -227,8 +227,9 @@ if __name__ == "__main__":
 ## API
 
 - Use `with Window(...) as window` to enter the alternate screen and restore the
-  terminal on exit. Options include `scale` (default 2), `max_fps` (60),
-  `continuous` (`True`), `show_fps` (`False`), and `background` (black).
+  terminal on exit. Options include `scale` (default 2), `max_fps` (60, or
+  `None` for no limit), `continuous` (`True`), `show_fps` (`False`), and
+  `background` (black). Out of range values raise `ValueError`.
 - Iterate over `window` or call `window.next_event()`. Match `Event.Redraw`,
   `Event.Key` (press, repeat, release), `Event.Mouse` (canvas pixel coordinates),
   `Event.Resize`, `Event.Focus`, or `Event.Dialog`. Ctrl+C ends the loop.

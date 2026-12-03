@@ -7,7 +7,7 @@ from kitbuf import Button, Event, KeyState, MouseKind, Window, WindowEvent, rgb
 
 
 def draw() -> None:
-    with Window(scale=2, continuous=False) as window:
+    with Window(scale=2, max_fps=None, continuous=False) as window:
         width, height = window.size
         pixels = array("I", [rgb(12, 34, 56)]) * (width * height)
         for event in window:

@@ -1,6 +1,7 @@
 import ast
 import ctypes
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -212,7 +213,7 @@ class WindowTests(unittest.TestCase):
             "Python buffer exporter": exporter,
         }
         for label, pixels in samples.items():
-            with self.subTest(label=label), kitbuf.Window(scale=1, max_fps=0) as window:
+            with self.subTest(label=label), kitbuf.Window(scale=1, max_fps=None) as window:
                 self.assertIsInstance(window.next_event(), kitbuf.Event.Redraw)
                 self.assertEqual(window.size, (4, 2))
                 window.present(pixels)
@@ -227,7 +228,7 @@ class WindowTests(unittest.TestCase):
                 self.snapshot.unlink()
 
     def test_rejects_invalid_buffers_then_presents(self):
-        with kitbuf.Window(scale=1, max_fps=0) as window:
+        with kitbuf.Window(scale=1, max_fps=None) as window:
             window.next_event()
             with self.assertRaises(TypeError):
                 window.present([0] * 8)
@@ -235,17 +236,41 @@ class WindowTests(unittest.TestCase):
                 window.present(bytes(31))
             with self.assertRaises(BufferError):
                 window.present(memoryview(bytes(64))[::2])
-            with self.assertRaises(BufferError):
+            with self.assertRaises(TypeError):
                 window.present(array("f", [0.0] * 8))
-            with self.assertRaises(BufferError):
+            with self.assertRaises(TypeError):
                 window.present((ctypes.c_uint32.__ctype_be__ * 8)())
             with self.assertRaises(ValueError):
                 window.present(memoryview(bytes(32)).cast("I", (4, 2)))
             window.present(bytes(32))
         self.assertTrue(self.snapshot.is_file())
 
+    def test_rejects_out_of_range_arguments(self):
+        window = self.enterContext(kitbuf.Window(scale=1, max_fps=None, background=0xFFFFFF))
+
+        def set_scale(scale):
+            window.scale = scale
+
+        cases = [
+            (lambda: kitbuf.Window(scale=0), "scale must be at least 1"),
+            (lambda: set_scale(-1), "scale must be at least 1"),
+            (lambda: kitbuf.Window(max_fps=0), "max_fps must be at least 1, or None for no limit"),
+            (lambda: kitbuf.Window(background=-1), "background must be in range(0, 0x1000000)"),
+            (lambda: window.text(0, 0, "x", fg=0x1000000), "fg must be in range(0, 0x1000000)"),
+            (lambda: window.text(0, 0, "x", bg=-1), "bg must be in range(0, 0x1000000)"),
+            (lambda: kitbuf.rgb(256, 0, 0), "r must be in range(0, 256)"),
+            (lambda: kitbuf.rgb(0, -1, 0), "g must be in range(0, 256)"),
+            (lambda: kitbuf.rgb(0, 0, 1000), "b must be in range(0, 256)"),
+        ]
+        for call, message in cases:
+            with self.subTest(message), self.assertRaisesRegex(ValueError, f"^{re.escape(message)}$"):
+                call()
+        self.assertEqual(window.scale, 1)
+        self.assertEqual(kitbuf.rgb(255, 255, 255), 0xFFFFFF)
+        window.text(0, 0, "x", fg=0xFFFFFF, bg=0)
+
     def test_resize_and_event_iteration(self):
-        with kitbuf.Window(scale=1, max_fps=0, continuous=False) as window:
+        with kitbuf.Window(scale=1, max_fps=None, continuous=False) as window:
             self.assertIsInstance(next(window), kitbuf.Event.Redraw)
             window.scale = 2
             event = next(window)
@@ -257,7 +282,7 @@ class WindowTests(unittest.TestCase):
             self.assertEqual(list(window), [])
 
     def test_properties(self):
-        with kitbuf.Window(scale=1, max_fps=0, continuous=False) as window:
+        with kitbuf.Window(scale=1, max_fps=None, continuous=False) as window:
             self.assertEqual((window.size, window.cells, window.scale), ((4, 2), (1, 1), 1))
             self.assertEqual((window.continuous, window.show_fps), (False, False))
             self.assertIsNone(window.mouse_pos)

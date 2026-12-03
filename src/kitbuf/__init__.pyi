@@ -29,7 +29,10 @@ class UnsupportedTerminalError(OSError):
     """The terminal lacks a capability required to open a kitbuf window."""
 
 def rgb(r: int, g: int, b: int) -> int:
-    """Pack red, green and blue components (each 0–255) into a 0x00RRGGBB pixel."""
+    """Pack red, green and blue components (each 0–255) into a 0x00RRGGBB pixel.
+
+    A component outside that range raises `ValueError`.
+    """
 
 @final
 class Mods:
@@ -188,11 +191,13 @@ class Window:
     usable kitty graphics animation or cannot report its pixel size. A probe
     that times out raises `TimeoutError`.
 
-    `scale` is the canvas pixel size in terminal pixels. Larger values reduce the
-    number of pixels to draw. `max_fps` limits the frame rate (0 removes the
-    limit). Set `continuous=False` for on-demand drawing or `show_fps=True` to
-    display the frame rate. `background` is the 0x00RRGGBB color around the canvas.
-    Properties of the same names change these three while the window is open.
+    `scale` is the canvas pixel size in terminal pixels, at least 1. Larger
+    values reduce the number of pixels to draw. `max_fps` limits the frame rate
+    (at least 1, or None for no limit). Set `continuous=False` for on-demand
+    drawing or `show_fps=True` to display the frame rate. Properties of the same
+    names change these three while the window is open. `background` is the
+    0x00RRGGBB color around the canvas, from 0x000000 to 0xFFFFFF. Values out of
+    range raise `ValueError`.
 
     Once the window is closed, `next_event` returns None and the other methods
     and properties raise `ValueError`.
@@ -202,7 +207,7 @@ class Window:
         cls,
         *,
         scale: int = 2,
-        max_fps: int = 60,
+        max_fps: int | None = 60,
         continuous: bool = True,
         show_fps: bool = False,
         background: int = 0,
@@ -238,6 +243,10 @@ class Window:
         `(height, width * 4)` or `(height, width, 4)`. On little-endian
         platforms each pixel consists of blue, green, red and one unused byte.
         Wait for this call to return before another thread writes to the buffer.
+
+        Raises `TypeError` for other element types or byte orders, `BufferError`
+        for a buffer that is not C-contiguous, and `ValueError` when the shape
+        or size does not match the canvas.
         """
     def text(
         self,
@@ -256,7 +265,8 @@ class Window:
         """Overlay styled text for the next frame, starting at a zero-based cell.
 
         Draw the text before each `present` that should show it. The terminal
-        clips the text at the grid edges. Colors are 0x00RRGGBB words.
+        clips the text at the grid edges. Colors are 0x00RRGGBB values from
+        0x000000 to 0xFFFFFF.
         """
     def dialog(self, message: str) -> None:
         """Show an OK / Cancel dialog. It consumes key and mouse input until answered with `Event.Dialog`."""

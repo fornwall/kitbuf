@@ -7,7 +7,7 @@ use std::io;
 use events::{Event, Mods};
 use kitbuf_core::{Text, Window as NativeWindow};
 use pyo3::{
-    exceptions::{PyOSError, PyValueError},
+    exceptions::{PyOSError, PyOverflowError, PyValueError},
     prelude::*,
 };
 
@@ -24,6 +24,25 @@ struct Window {
     inner: Option<NativeWindow>,
     /// The core window has a setter for this but no getter.
     continuous: bool,
+}
+
+const SCALE_ERROR: &str = "scale must be at least 1";
+
+/// Converts an int argument that must be at least 1. Taking i64 rather than
+/// u32 lets 0 and negative values raise a ValueError naming the argument.
+fn positive(value: i64, message: &'static str) -> PyResult<u32> {
+    if value < 1 {
+        return Err(PyValueError::new_err(message));
+    }
+    u32::try_from(value).map_err(|error| PyOverflowError::new_err(error.to_string()))
+}
+
+/// Converts a 0x00RRGGBB color argument.
+fn color(value: i64, message: &'static str) -> PyResult<u32> {
+    u32::try_from(value)
+        .ok()
+        .filter(|&color| color <= 0xFF_FFFF)
+        .ok_or_else(|| PyValueError::new_err(message))
 }
 
 impl Window {
@@ -46,12 +65,18 @@ impl Window {
     #[pyo3(signature = (*, scale=2, max_fps=60, continuous=true, show_fps=false, background=0))]
     fn new(
         py: Python<'_>,
-        scale: u32,
-        max_fps: u32,
+        scale: i64,
+        max_fps: Option<i64>,
         continuous: bool,
         show_fps: bool,
-        background: u32,
+        background: i64,
     ) -> PyResult<Self> {
+        let scale = positive(scale, SCALE_ERROR)?;
+        // The core takes 0 for no limit.
+        let max_fps = max_fps.map_or(Ok(0), |fps| {
+            positive(fps, "max_fps must be at least 1, or None for no limit")
+        })?;
+        let background = color(background, "background must be in range(0, 0x1000000)")?;
         let builder = NativeWindow::builder()
             .scale(scale)
             .max_fps(max_fps)
@@ -128,7 +153,8 @@ impl Window {
     }
 
     #[setter]
-    fn set_scale(&mut self, scale: u32) -> PyResult<()> {
+    fn set_scale(&mut self, scale: i64) -> PyResult<()> {
+        let scale = positive(scale, SCALE_ERROR)?;
         self.inner_mut()?.set_scale(scale);
         Ok(())
     }
@@ -187,8 +213,8 @@ impl Window {
         col: i32,
         row: i32,
         text: String,
-        fg: Option<u32>,
-        bg: Option<u32>,
+        fg: Option<i64>,
+        bg: Option<i64>,
         bold: bool,
         dim: bool,
         italic: bool,
@@ -196,11 +222,11 @@ impl Window {
         reverse: bool,
     ) -> PyResult<()> {
         let mut style = Text::new(text);
-        if let Some(color) = fg {
-            style = style.fg(color);
+        if let Some(fg) = fg {
+            style = style.fg(color(fg, "fg must be in range(0, 0x1000000)")?);
         }
-        if let Some(color) = bg {
-            style = style.bg(color);
+        if let Some(bg) = bg {
+            style = style.bg(color(bg, "bg must be in range(0, 0x1000000)")?);
         }
         if bold {
             style = style.bold();
@@ -252,8 +278,14 @@ fn wait<T: Send>(
 
 /// Pack three color components into 0x00RRGGBB.
 #[pyfunction]
-fn rgb(r: u8, g: u8, b: u8) -> u32 {
-    kitbuf_core::rgb(r, g, b)
+fn rgb(r: i64, g: i64, b: i64) -> PyResult<u32> {
+    let component =
+        |value: i64, message| u8::try_from(value).map_err(|_| PyValueError::new_err(message));
+    Ok(kitbuf_core::rgb(
+        component(r, "r must be in range(0, 256)")?,
+        component(g, "g must be in range(0, 256)")?,
+        component(b, "b must be in range(0, 256)")?,
+    ))
 }
 
 #[pymodule]

@@ -1,7 +1,7 @@
 use kitbuf_core::Window;
 use pyo3::{
     buffer::{ElementType, PyUntypedBuffer},
-    exceptions::{PyBufferError, PyValueError},
+    exceptions::{PyBufferError, PyTypeError, PyValueError},
     prelude::*,
     types::PyMemoryView,
 };
@@ -37,7 +37,7 @@ pub fn copy(pixels: &Bound<'_, PyAny>, window: &mut Window) -> PyResult<()> {
             shape == [width * height] || shape == [height, width]
         }
         _ => {
-            return Err(PyBufferError::new_err(
+            return Err(PyTypeError::new_err(
                 "pixels must contain bytes or native-endian uint32 values",
             ));
         }
