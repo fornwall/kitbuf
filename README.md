@@ -10,9 +10,10 @@ kitbuf provides keyboard and mouse input with pixel coordinates, resize events,
 text overlays, and an OK / Cancel dialog. It uses the terminal's input and output
 streams, so it works over SSH.
 
-Unix only. Requires a terminal with kitty graphics animation support, such as Ghostty,
-kitty or Rex. Opening a window in an unsupported terminal raises
-`kitbuf.UnsupportedTerminalError`, a subclass of `OSError`.
+Unix only. Requires a terminal that supports kitty graphics animation and the
+kitty keyboard protocol, such as Ghostty, kitty or Rex. Opening a window in an
+unsupported terminal raises `kitbuf.UnsupportedTerminalError`, a subclass of
+`OSError`.
 
 Wheels are available for standard CPython 3.13+ and free-threaded CPython 3.14+ on
 Linux (x86-64 and AArch64) and macOS (Apple Silicon).

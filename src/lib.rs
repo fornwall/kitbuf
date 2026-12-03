@@ -25,8 +25,8 @@ pyo3::create_exception!(
 /// terminal failure raises `OSError`. Both close the window. Signal handlers
 /// run while the window waits, and exceptions they raise propagate.
 /// Opening a window raises `UnsupportedTerminalError` if the terminal lacks
-/// usable kitty graphics animation or cannot report its pixel size. A probe
-/// that times out raises `TimeoutError`.
+/// usable kitty graphics animation or the kitty keyboard protocol, or cannot
+/// report its pixel size. A probe that times out raises `TimeoutError`.
 ///
 /// `scale` is the canvas pixel size in terminal pixels, at least 1. Larger
 /// values reduce the number of pixels to draw. `max_fps` limits the frame rate
@@ -210,7 +210,6 @@ impl Window {
     ///
     /// Pass a character such as `"a"` or a name such as `Keys.SHIFT`. An
     /// unknown name, including an uppercase character, raises `ValueError`.
-    /// Held keys are tracked on terminals with key release reporting.
     fn is_key_down(&self, key: &str) -> PyResult<bool> {
         Ok(self.inner()?.is_key_down(events::parse_key(key)?))
     }

@@ -24,6 +24,8 @@ use kitbuf::{Event, Key, Waker, Window};
 const CHILD_ENV: &str = "KITBUF_TEST_CHILD";
 /// The request kitbuf sends after each frame.
 const FRAME_END: &[u8] = b"\x1b[5n";
+/// A press of the A key in the kitty keyboard protocol.
+const KEY_A: &[u8] = b"\x1b[97u";
 /// Requests the fake terminal answers, besides kitty graphics commands.
 type Replies = [(&'static [u8], &'static [u8]); 5];
 const REPLIES: Replies = [
@@ -103,7 +105,6 @@ fn idle_window_waits_for_input() {
         return;
     }
     let mut replies = REPLIES;
-    replies[0].1 = b""; // Legacy keyboard.
     replies[1].1 = b""; // Mouse coordinates in cells.
     let mut term = FakeTerminal::start_with("idle_window_waits_for_input", replies);
     assert!(
@@ -117,14 +118,10 @@ fn idle_window_waits_for_input() {
 
     // A key press asks for one more. The child checks that it used no CPU
     // time to speak of while it waited.
-    term.pty.write_all(b"a").expect("a key press is written");
+    term.pty.write_all(KEY_A).expect("a key press is written");
     term.run_for(Duration::from_secs(1));
     assert_eq!(term.frames, 2, "frames after a key press:\n{}", term.tail());
     term.close();
-    assert!(
-        !term.wrote(0, b"\x1b[<u"),
-        "only pop keyboard flags after a push"
-    );
 }
 
 #[test]
@@ -239,7 +236,7 @@ fn large_upload_waits_for_the_remote_terminal() {
     let mut term = FakeTerminal::start("large_upload_waits_for_the_remote_terminal");
     let start = term.written.len();
     term.held_modes = Some(Vec::new());
-    term.pty.write_all(b"a").expect("request a large frame");
+    term.pty.write_all(KEY_A).expect("request a large frame");
     // Simulate ssh accepting all writes locally while the remote terminal stalls.
     term.wait_for(Duration::from_secs(5), |t| {
         t.held_modes.as_ref().is_some_and(|held| held.len() >= 2)
@@ -306,7 +303,7 @@ fn signals_end_only_the_waits_of_try_methods() {
         signal();
         Instant::now() >= until
     });
-    term.pty.write_all(b"a").expect("a key press is written");
+    term.pty.write_all(KEY_A).expect("a key press is written");
     term.close();
 }
 
@@ -372,7 +369,7 @@ fn wakes_come_from_other_threads() {
     term.wait_for(Duration::from_secs(10), |t| t.wrote(0, b"all-woken"));
     // The child checks that it used no CPU time to speak of while it waited.
     term.run_for(Duration::from_millis(300));
-    term.pty.write_all(b"a").expect("a key press is written");
+    term.pty.write_all(KEY_A).expect("a key press is written");
     term.wait_for(Duration::from_secs(5), |t| {
         t.wrote(0, b"woken-while-drawing")
     });

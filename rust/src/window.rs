@@ -28,9 +28,6 @@ const ACK_TIMEOUT: Duration = Duration::from_secs(2);
 const CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
 /// How often to check the terminal size when it does not report resizes.
 const SIZE_POLL: Duration = Duration::from_millis(250);
-/// How long to wait for the rest of an escape sequence before taking the
-/// escape byte as the escape key.
-const ESCAPE_TIMEOUT: Duration = Duration::from_millis(20);
 
 const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
 const SYNC_END: &[u8] = b"\x1b[?2026l";
@@ -99,7 +96,8 @@ impl Builder {
     /// # Errors
     ///
     /// Fails if there is no terminal, or if it does not support the kitty
-    /// graphics protocol with animation (Ghostty 1.4+ and kitty 0.49+ do).
+    /// graphics protocol with animation and the kitty keyboard protocol
+    /// (Ghostty 1.4+ and kitty 0.49+ do).
     pub fn open(self) -> io::Result<Window> {
         // Made before the terminal is set up, which only a window restores.
         let wake = Arc::new(Wake::new()?);
@@ -228,7 +226,6 @@ struct Term {
     parser: Parser,
     pending: VecDeque<Input>,
     pixel_mouse: bool,
-    key_releases: bool,
     next_size_poll: Option<Instant>,
     /// Frames sent but not yet acknowledged by the terminal.
     in_flight: usize,
@@ -288,7 +285,8 @@ impl Window {
     /// # Errors
     ///
     /// Fails if there is no terminal, or if it does not support the kitty
-    /// graphics protocol with animation (Ghostty 1.4+ and kitty 0.49+ do).
+    /// graphics protocol with animation and the kitty keyboard protocol
+    /// (Ghostty 1.4+ and kitty 0.49+ do).
     pub fn open() -> io::Result<Self> {
         Builder::default().open()
     }
@@ -549,18 +547,18 @@ impl Window {
         if let Output::Terminal(term) = &mut self.output
             && let Some(input) = term.pending.pop_front()
         {
-            let (key_releases, pixel_mouse) = (term.key_releases, term.pixel_mouse);
-            self.handle(input, key_releases, pixel_mouse);
+            let pixel_mouse = term.pixel_mouse;
+            self.handle(input, pixel_mouse);
         }
         Ok(())
     }
 
-    fn handle(&mut self, input: Input, key_releases: bool, pixel_mouse: bool) {
+    fn handle(&mut self, input: Input, pixel_mouse: bool) {
         let event = match input {
             Input::Key(key) => {
                 if key.state == KeyState::Release {
                     self.keys.retain(|&k| k != key.key);
-                } else if key_releases && !self.keys.contains(&key.key) {
+                } else if !self.keys.contains(&key.key) {
                     self.keys.push(key.key);
                 }
                 if is_quit(&key) {
@@ -725,7 +723,6 @@ impl Term {
             parser: Parser::default(),
             pending: VecDeque::new(),
             pixel_mouse: false,
-            key_releases: false,
             next_size_poll: None,
             in_flight: 0,
             frame_id: 0,
@@ -748,8 +745,13 @@ impl Term {
                 format!("kitty 0.49 or later required (found {version})"),
             ));
         }
+        if !probe.keyboard {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "terminal does not support the kitty keyboard protocol",
+            ));
+        }
         term.pixel_mouse = probe.pixel_mouse.unwrap_or(false);
-        term.key_releases = probe.keyboard;
         if !probe.resize_reports.unwrap_or(false) {
             term.next_size_poll = Some(Instant::now() + SIZE_POLL);
         }
@@ -763,12 +765,12 @@ impl Term {
 
         term.overlay.reset(size.cols, size.rows);
         let [_, r, g, b] = background.to_be_bytes();
-        // Keyboard flags 1 + 2 + 8 + 16: disambiguate, releases, all keys as escapes, text.
-        let keyboard = if probe.keyboard { "\x1b[>27u" } else { "" };
         let pixel_mouse = if term.pixel_mouse { "\x1b[?1016h" } else { "" };
+        // Ends by pushing keyboard flags 1 + 2 + 8 + 16: disambiguate,
+        // releases, all keys as escapes, and text.
         let setup = format!(
             "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b]11;rgb:{r:02x}/{g:02x}/{b:02x}\x1b\\\x1b[2J\
-             \x1b[?1003h\x1b[?1006h{pixel_mouse}\x1b[?1004h\x1b[?2048h{keyboard}"
+             \x1b[?1003h\x1b[?1006h{pixel_mouse}\x1b[?1004h\x1b[?2048h\x1b[>27u"
         );
         let file = term.tty.file().try_clone()?;
         let queue = Arc::clone(&term.queue);
@@ -890,12 +892,6 @@ impl Term {
             timeout = timeout.min(next.saturating_duration_since(Instant::now()));
         }
         let woken = self.read(timeout, Some(wake))?;
-        if !self.key_releases && self.parser.lone_escape() {
-            // In legacy mode a lone ESC may be a key. With the kitty keyboard
-            // protocol even the Escape key has an unambiguous CSI encoding.
-            self.read_until(Instant::now() + ESCAPE_TIMEOUT)?;
-            self.parser.flush_escape(&mut self.pending);
-        }
         self.pending.retain(|input| {
             match input {
                 Input::StatusOk => self.in_flight = self.in_flight.saturating_sub(1),
@@ -997,9 +993,8 @@ impl Term {
         out.extend_from_slice(SYNC_END);
         // A delete command also cancels a chunked upload.
         kitty::delete_canvas(&mut out);
-        if self.key_releases {
-            out.extend_from_slice(b"\x1b[<u");
-        }
+        // Pop the keyboard flags pushed by the setup.
+        out.extend_from_slice(b"\x1b[<u");
         out.extend_from_slice(TEARDOWN);
         self.query(out, CLOSE_TIMEOUT, |_| {}).ok();
     }

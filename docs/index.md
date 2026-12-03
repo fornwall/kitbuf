@@ -2,7 +2,8 @@
 
 kitbuf gives Python programs a full-screen pixel canvas in the terminal.
 Run it on Unix with Python 3.13 or later in a terminal that supports kitty
-graphics animation, such as Ghostty, kitty or Rex.
+graphics animation and the kitty keyboard protocol, such as Ghostty, kitty or
+Rex.
 
 ```sh
 python -m pip install kitbuf

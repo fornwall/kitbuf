@@ -240,91 +240,21 @@ impl Parser {
         }
         self.buf.drain(..self.buf.len() - rest.len());
     }
-
-    /// After a timeout, a lone escape byte is the escape key.
-    pub(crate) fn flush_escape(&mut self, out: &mut VecDeque<Input>) {
-        if self.lone_escape() {
-            self.buf.clear();
-            out.push_back(key_press(Key::Escape, Mods::default(), None));
-        }
-    }
-
-    pub(crate) fn lone_escape(&self) -> bool {
-        self.buf == [ESC]
-    }
 }
 
 /// Bytes consumed by a complete sequence and the input it produced, if any.
 type Parsed = (usize, Option<Input>);
 
-const fn key_press(key: Key, mods: Mods, text: Option<String>) -> Input {
-    Input::Key(KeyEvent {
-        key,
-        mods,
-        state: KeyState::Press,
-        text,
-    })
-}
-
 fn parse_one(b: &[u8]) -> Option<Parsed> {
-    let plain = Mods::default();
-    let ctrl = Mods {
-        ctrl: true,
-        ..plain
-    };
-    let (key, mods) = match *b.first()? {
-        ESC => return parse_escape(b),
-        b'\r' | b'\n' => (Key::Enter, plain),
-        b'\t' => (Key::Tab, plain),
-        0x7f | 0x08 => (Key::Backspace, plain),
-        0 => (Key::Char(' '), ctrl),
-        c @ 1..=26 => (Key::Char(char::from(b'a' + c - 1)), ctrl),
-        c if c < 0x20 => return Some((1, None)),
-        _ => return parse_utf8(b),
-    };
-    Some((1, Some(key_press(key, mods, None))))
-}
-
-/// A character key in legacy (non kitty protocol) input, with shift if uppercase.
-fn parse_utf8(b: &[u8]) -> Option<Parsed> {
-    let len = match b[0] {
-        0x00..=0x7f => 1,
-        0xc0..=0xdf => 2,
-        0xe0..=0xef => 3,
-        0xf0..=0xf7 => 4,
-        _ => return Some((1, None)),
-    };
-    let Some(c) = str::from_utf8(b.get(..len)?)
-        .ok()
-        .and_then(|s| s.chars().next())
-    else {
+    if *b.first()? != ESC {
+        // The kitty keyboard protocol sends every key as an escape sequence,
+        // so other bytes, such as pasted text, are not keys.
         return Some((1, None));
-    };
-    let lower = c.to_lowercase().next().unwrap_or(c);
-    let mods = Mods {
-        shift: lower != c,
-        ..Mods::default()
-    };
-    let key = key_press(Key::Char(lower), mods, Some(c.to_string()));
-    Some((len, Some(key)))
-}
-
-fn parse_escape(b: &[u8]) -> Option<Parsed> {
+    }
     match *b.get(1)? {
         b'[' => parse_csi(b),
         b'_' | b'P' | b']' | b'^' | b'X' => parse_string(b),
-        // An SS3 key, or else alt+shift+o followed by another key.
-        b'O' if let Some(key) = letter_key(*b.get(2)?) => {
-            Some((3, Some(key_press(key, Mods::default(), None))))
-        }
-        ESC => Some((1, Some(key_press(Key::Escape, Mods::default(), None)))),
-        _ => {
-            let (len, mut input) = parse_one(&b[1..])?;
-            if let Some(Input::Key(key)) = &mut input {
-                key.mods.alt = true;
-            }
-            Some((len + 1, input))
-        }
+        _ => Some((1, None)),
     }
 }
 
@@ -423,13 +353,6 @@ fn csi_input(prefix: Option<u8>, params: &[u8], intermediates: &[u8], fin: u8) -
         }
         (None, [], b'I') => Some(Input::Focus(true)),
         (None, [], b'O') => Some(Input::Focus(false)),
-        (None, [], b'Z') => {
-            let mods = Mods {
-                shift: true,
-                ..Mods::default()
-            };
-            Some(key_press(Key::Tab, mods, None))
-        }
         (None, [], _) => {
             let first = params.next()?;
             let key = match fin {
@@ -602,7 +525,6 @@ mod tests {
     };
     const CTRL: Mods = Mods { ctrl: true, ..NONE };
     const ALT: Mods = Mods { alt: true, ..NONE };
-    const ALT_SHIFT: Mods = Mods { alt: true, ..SHIFT };
 
     fn parse(bytes: &[u8]) -> VecDeque<Input> {
         let mut parser = Parser::default();
@@ -633,15 +555,11 @@ mod tests {
             ("\x1b[1;5:2C", (Key::Right, CTRL, Repeat, None)),
             ("\x1b[3~", (Key::Delete, NONE, Press, None)),
             ("\x1b[15;1:3~", (Key::F(5), NONE, Release, None)),
-            ("\x1bOP", (Key::F(1), NONE, Press, None)),
-            // Alt+shift+o does not take the next key as part of an SS3 key.
-            ("\x1bO", (Key::Char('o'), ALT_SHIFT, Press, Some("O"))),
             ("\x1b[A", (Key::Up, NONE, Press, None)),
-            ("Å", (Key::Char('å'), SHIFT, Press, Some("Å"))),
-            ("\x03", (Key::Char('c'), CTRL, Press, None)),
-            ("\x1bb", (Key::Char('b'), ALT, Press, Some("b"))),
+            // Bytes outside escape sequences, such as pasted text, are not keys.
+            ("Å\r\x03\x1bb\x1b[98u", (Key::Char('b'), NONE, Press, None)),
             // An unfinished OSC is abandoned when a new escape sequence starts.
-            ("\x1b]title\x1bé", (Key::Char('é'), ALT, Press, Some("é"))),
+            ("\x1b]title\x1b[233;3u", (Key::Char('é'), ALT, Press, None)),
         ];
         let bytes: String = cases.iter().map(|&(seq, _)| seq).collect();
         let out = parse(bytes.as_bytes());
@@ -706,16 +624,5 @@ mod tests {
                 Input::Version("kitty(0.51.1)".into()),
             ]
         );
-    }
-
-    #[test]
-    fn lone_escape_waits_for_timeout() {
-        let mut parser = Parser::default();
-        let mut out = VecDeque::new();
-        parser.push(&[ESC], &mut out);
-        assert!(out.is_empty(), "escape may start a sequence");
-        parser.flush_escape(&mut out);
-        assert_eq!(out, [key_press(Key::Escape, NONE, None)]);
-        assert!(!parser.lone_escape(), "flushing consumes the escape");
     }
 }

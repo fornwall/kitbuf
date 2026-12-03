@@ -31,7 +31,8 @@ PTY_TERMINAL = dedent(r"""
     device_attributes = b"\x1b[?62;22c"
     graphics_ok = b"\x1b_Gi=1801650174;OK\x1b\\"  # For the probe image.
     modes = b"\x1b[?1016;2$y\x1b[?2048;2$y"
-    os.write(master, graphics_ok * 2 + modes + device_attributes)
+    keyboard = b"\x1b[?0u"
+    os.write(master, graphics_ok * 2 + modes + keyboard + device_attributes)
 """)
 
 
@@ -120,30 +121,31 @@ class PackageTests(unittest.TestCase):
 
     def test_unsupported_terminal(self):
         self.assertTrue(issubclass(kitbuf.UnsupportedTerminalError, OSError))
-        # Give the child its own tty. Answer device attributes but ignore graphics.
-        probe = dedent(r"""
-            import fcntl, os, pty, termios, tty
-            import kitbuf
+        # Give the child its own tty. Answer device attributes, and either
+        # ignore graphics or support them without the kitty keyboard protocol.
+        # Escapes in the child's bytes literal.
+        graphics_ok = r"\x1b_Gi=1801650174;OK\x1b\\"
+        cases = {
+            "": "terminal does not support the kitty graphics protocol",
+            graphics_ok * 2: "terminal does not support the kitty keyboard protocol",
+        }
+        for replies, message in cases.items():
+            probe = dedent(rf"""
+                import fcntl, os, pty, termios, tty
+                import kitbuf
 
-            os.environ.pop("KITBUF_SNAPSHOT", None)
-            master, slave = pty.openpty()
-            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
-            tty.setraw(slave)
-            os.write(master, b"\x1b[?1;2c")
-            try:
-                kitbuf.Window()
-            except kitbuf.UnsupportedTerminalError as error:
-                print(error)
-        """)
-        result = subprocess.run(
-            [sys.executable, "-Ic", probe],
-            start_new_session=True,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "terminal does not support the kitty graphics protocol\n")
+                os.environ.pop("KITBUF_SNAPSHOT", None)
+                master, slave = pty.openpty()
+                fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+                tty.setraw(slave)
+                os.write(master, b"{replies}\x1b[?1;2c")
+                try:
+                    kitbuf.Window()
+                except kitbuf.UnsupportedTerminalError as error:
+                    print(error)
+            """)
+            with self.subTest(message):
+                self.assertEqual(run_child(self, probe), message + "\n")
 
     def test_signal_handlers_run_while_waiting(self):
         # An alarm every 10 ms runs a handler while present waits for the
