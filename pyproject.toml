@@ -27,6 +27,8 @@ Repository = "https://github.com/fornwall/kitbuf"
 # The binding crate lives here. Maturin otherwise picks rust/Cargo.toml.
 manifest-path = "Cargo.toml"
 locked = true
+# Debug symbols make up over a quarter of the extension.
+strip = true
 python-source = "src"
 module-name = "kitbuf._kitbuf"
 # The Rust crate ships its own examples and tests on crates.io.
