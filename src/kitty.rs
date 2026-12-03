@@ -144,7 +144,7 @@ impl Renderer {
             self.layout = Some(layout);
             self.prev.clear();
             self.prev.resize(pixels.len(), 0);
-            let blank = png(&self.prev, width, Rect::full(width, height), NONE);
+            let (blank, _) = png(&self.prev, width, Rect::full(width, height), NONE, None);
             out.extend_from_slice(b"\x1b[2J\x1b[H");
             write!(
                 out,
@@ -166,19 +166,14 @@ impl Renderer {
         }
 
         // Periodically try another filter and keep the smaller encoding.
-        let round = self.frames / COMPARE_EVERY;
-        let compare = self.frames.is_multiple_of(COMPARE_EVERY);
+        let step = self
+            .frames
+            .is_multiple_of(COMPARE_EVERY)
+            .then(|| 1 + (self.frames / COMPARE_EVERY % 2) as u8);
         self.frames = self.frames.wrapping_add(1);
         let encode = |(rect, filter, data): &mut (Rect, &mut u8, Vec<u8>)| {
-            *data = png(&pixels, width, *rect, **filter);
-            if compare {
-                let other = (**filter + 1 + (round % 2) as u8) % 3;
-                let alternative = png(&pixels, width, *rect, other);
-                if alternative.len() < data.len() {
-                    **filter = other;
-                    *data = alternative;
-                }
-            }
+            let other = step.map(|step| (**filter + step) % 3);
+            (*data, **filter) = png(&pixels, width, *rect, **filter, other);
         };
         match dirty.as_mut_slice() {
             [] => {}
@@ -304,16 +299,23 @@ fn palette<'a>(rows: impl Iterator<Item = &'a [u32]>) -> Option<Vec<u32>> {
 
 /// Encodes the whole canvas for a headless snapshot.
 pub(crate) fn snapshot(pixels: &[u32], width: usize, height: usize) -> Vec<u8> {
-    png(pixels, width, Rect::full(width, height), UP)
+    png(pixels, width, Rect::full(width, height), UP, None).0
 }
 
 /// Encodes a rectangle of `0x00RRGGBB` pixels as a PNG, with the same filter
-/// type for every row.
+/// type for every row. Returns the image and the filter used. When comparing
+/// filters, both candidates compress the same packed pixels.
 ///
 /// Up to 256 colors are sent as indices into a palette, packed into as few
 /// bits as they fit in. The palette is sorted, so that similar colors tend to
 /// get close indices, which the filters can then predict.
-fn png(pixels: &[u32], stride: usize, rect: Rect, filter: u8) -> Vec<u8> {
+fn png(
+    pixels: &[u32],
+    stride: usize,
+    rect: Rect,
+    mut filter: u8,
+    other: Option<u8>,
+) -> (Vec<u8>, u8) {
     let rows = (rect.y..rect.y + rect.h).map(|y| &pixels[y * stride + rect.x..][..rect.w]);
     let palette = palette(rows.clone());
     let bits: usize = palette.as_ref().map_or(24, |p| match p.len() {
@@ -341,7 +343,14 @@ fn png(pixels: &[u32], stride: usize, rect: Rect, filter: u8) -> Vec<u8> {
             rgb_bytes(row, cur);
         }
     }
-    let idat = compress_rows(scanlines, row_len + 1, bpp, filter);
+    let compress = |rows, filter| compress_rows(rows, row_len + 1, bpp, filter);
+    let alternative = other.map(|f| (f, compress(scanlines.clone(), f)));
+    let mut idat = compress(scanlines, filter);
+    if let Some((f, data)) = alternative
+        && data.len() < idat.len()
+    {
+        (filter, idat) = (f, data);
+    }
     let mut ihdr = [0; 13];
     ihdr[..4].copy_from_slice(&(rect.w as u32).to_be_bytes());
     ihdr[4..8].copy_from_slice(&(rect.h as u32).to_be_bytes());
@@ -358,7 +367,7 @@ fn png(pixels: &[u32], stride: usize, rect: Rect, filter: u8) -> Vec<u8> {
     }
     png_chunk(&mut out, *b"IDAT", &idat);
     png_chunk(&mut out, *b"IEND", &[]);
-    out
+    (out, filter)
 }
 
 fn rgb_bytes(pixels: &[u32], bytes: &mut [u8]) {
@@ -446,12 +455,17 @@ mod tests {
         up.extend((0..257).flat_map(row));
         up.push(UP);
         up.extend([1, 0, 0].repeat(257));
-        assert_eq!(decode(&png(&pixels, 257, rect, UP)), (8, 2, vec![], up));
+        assert_eq!(
+            decode(&png(&pixels, 257, rect, UP, None).0),
+            (8, 2, vec![], up)
+        );
         let mut sub = vec![SUB, 0, 0, 0];
         sub.extend([0, 0, 1].repeat(255));
         sub.extend([0, 1, 1]);
         let rect = Rect { h: 1, ..rect };
-        assert_eq!(decode(&png(&pixels, 257, rect, SUB)), (8, 2, vec![], sub));
+        let (image, filter) = png(&pixels, 257, rect, NONE, Some(SUB));
+        assert_eq!(filter, SUB, "the gradient compresses better with SUB");
+        assert_eq!(decode(&image), (8, 2, vec![], sub));
     }
 
     #[test]
@@ -467,7 +481,7 @@ mod tests {
         // One bit per pixel: index 0, then index 1.
         let plain = vec![NONE, 0, NONE, 0x80];
         assert_eq!(
-            decode(&png(&pixels, 2, column, NONE)),
+            decode(&png(&pixels, 2, column, NONE, None).0),
             (1, 3, palette, plain)
         );
         // Two bits per pixel, sorted by color: indices 0 1, then 2 3.
@@ -478,11 +492,14 @@ mod tests {
         };
         let palette = (0x11..=0xcc).step_by(0x11).collect();
         let up = vec![UP, 0b0001_0000, UP, 0b1010_0000];
-        assert_eq!(decode(&png(&pixels, 2, square, UP)), (2, 3, palette, up));
+        assert_eq!(
+            decode(&png(&pixels, 2, square, UP, None).0),
+            (2, 3, palette, up)
+        );
         // A byte per pixel from 17 colors, so sub takes the byte on the left.
         let pixels: Vec<u32> = (0..17).rev().collect();
         let row = Rect::full(17, 1);
-        let (depth, kind, palette, sub) = decode(&png(&pixels, 17, row, SUB));
+        let (depth, kind, palette, sub) = decode(&png(&pixels, 17, row, SUB, None).0);
         assert_eq!((depth, kind, palette.len()), (8, 3, 3 * 17), "header");
         let mut expected = vec![SUB, 16];
         expected.extend([0xff; 16]);
