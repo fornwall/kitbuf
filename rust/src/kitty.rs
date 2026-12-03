@@ -3,7 +3,8 @@
 //! A single image is placed covering the whole screen below the text layer.
 //! Later frames only send the rectangles that changed, as edits of the image's
 //! root frame through the animation protocol (`a=f,r=1`). Changed rectangles
-//! are found per horizontal band, and the bands are PNG encoded in parallel.
+//! are found per horizontal band. Small edits carry raw RGB bytes and larger
+//! rectangles are PNG encoded in parallel.
 
 use std::io::Write as _;
 use std::thread;
@@ -17,6 +18,8 @@ const CANVAS_ID: u32 = 0x6b62_0001;
 /// zlib level: frames are optimized for size, since bandwidth is what limits
 /// the frame rate over ssh, and encoding happens in parallel.
 const ZLIB_LEVEL: u8 = 6;
+/// Up to this many raw RGB pixels fit in less space than the PNG headers alone.
+const RAW_PIXELS: usize = 16;
 /// Upper limit of bands encoded in parallel (and so of frame edits per frame).
 const MAX_BANDS: usize = 8;
 /// Below text and below cells with a non-default background color, so text drawn
@@ -33,6 +36,9 @@ const NONE: u8 = 0;
 const SUB: u8 = 1;
 const UP: u8 = 2;
 
+/// Only the low three bytes of a pixel are visible.
+const RGB_MASK: u32 = 0x00ff_ffff;
+
 /// A rectangle in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Rect {
@@ -45,6 +51,13 @@ struct Rect {
 impl Rect {
     const fn full(w: usize, h: usize) -> Self {
         Self { x: 0, y: 0, w, h }
+    }
+
+    fn rows(self, pixels: &[u32], stride: usize) -> impl Iterator<Item = &[u32]> + Clone {
+        pixels[self.y * stride..]
+            .chunks_exact(stride)
+            .take(self.h)
+            .map(move |row| &row[self.x..self.x + self.w])
     }
 }
 
@@ -159,8 +172,20 @@ impl Renderer {
         let mut dirty = Vec::new();
         for (band, filter) in self.filters[..bands].iter_mut().enumerate() {
             let y = band * band_height;
-            if let Some(rect) = damage(&self.prev, &pixels, width, y, (y + band_height).min(height))
-            {
+            let Some(rect) = damage(&self.prev, &pixels, width, y, (y + band_height).min(height))
+            else {
+                continue;
+            };
+            if rect.w * rect.h <= RAW_PIXELS {
+                edit_header(out, rect);
+                write!(out, "f=24,s={},v={}", rect.w, rect.h).ok();
+                let mut rgb = [0; RAW_PIXELS * 3];
+                let data = &mut rgb[..rect.w * rect.h * 3];
+                for (row, dst) in rect.rows(&pixels, width).zip(data.chunks_mut(rect.w * 3)) {
+                    rgb_bytes(row, dst);
+                }
+                payload(out, b"\x1b_Ga=f,q=2", data);
+            } else {
                 dirty.push((rect, filter, Vec::new()));
             }
         }
@@ -186,40 +211,64 @@ impl Renderer {
             }),
         }
         for (rect, _, data) in dirty {
-            write!(
-                out,
-                "\x1b_Ga=f,i={CANVAS_ID},r=1,x={},y={},f=100,X=1,q=2",
-                rect.x, rect.y
-            )
-            .ok();
+            edit_header(out, rect);
+            out.extend_from_slice(b"f=100");
             payload(out, b"\x1b_Ga=f,q=2", &data);
         }
         std::mem::replace(&mut self.prev, pixels)
     }
 }
 
+fn edit_header(out: &mut Vec<u8>, rect: Rect) {
+    write!(
+        out,
+        "\x1b_Ga=f,i={CANVAS_ID},r=1,x={},y={},X=1,q=2,",
+        rect.x, rect.y
+    )
+    .ok();
+}
+
 /// The bounding box of the pixels that differ between two frames in rows `y0..y1`.
 fn damage(prev: &[u32], cur: &[u32], width: usize, y0: usize, y1: usize) -> Option<Rect> {
-    let mut bounds: Option<(usize, usize, usize, usize)> = None;
-    for y in y0..y1 {
-        let a = &prev[y * width..(y + 1) * width];
-        let b = &cur[y * width..(y + 1) * width];
-        if a == b {
-            continue;
+    let rows = |y: usize| {
+        let start = y * width;
+        (&prev[start..start + width], &cur[start..start + width])
+    };
+    // Reducing the XORs lets the compiler check whole spans with SIMD.
+    let differs = |a: &[u32], b: &[u32]| {
+        a.iter().zip(b).fold(0, |diff, (p, q)| diff | (p ^ q)) & RGB_MASK != 0
+    };
+    let mut changed = (y0..y1).filter(|&y| {
+        let (a, b) = rows(y);
+        differs(a, b)
+    });
+    let top = changed.next()?;
+    let bottom = changed.next_back().unwrap_or(top);
+
+    // Once a row establishes an edge, only pixels outside it can widen the box.
+    let (mut left, mut right) = (width, 0);
+    for y in top..=bottom {
+        let (a, b) = rows(y);
+        let changed = |(p, q): (&u32, &u32)| (p ^ q) & RGB_MASK != 0;
+        if differs(&a[..left], &b[..left]) {
+            left = a[..left].iter().zip(b).position(changed).unwrap_or(left);
         }
-        let changed = |(p, q): (&u32, &u32)| p != q;
-        let first = a.iter().zip(b).position(changed).unwrap_or(0);
-        let last = a.iter().zip(b).rposition(changed).map_or(width, |x| x + 1);
-        bounds = Some(match bounds {
-            None => (first, last, y, y + 1),
-            Some((x0, x1, top, _)) => (x0.min(first), x1.max(last), top, y + 1),
-        });
+        if differs(&a[right..], &b[right..]) {
+            right += a[right..]
+                .iter()
+                .zip(&b[right..])
+                .rposition(changed)
+                .map_or(0, |x| x + 1);
+        }
+        if left == 0 && right == width {
+            break;
+        }
     }
-    bounds.map(|(x0, x1, top, bottom)| Rect {
-        x: x0,
+    Some(Rect {
+        x: left,
         y: top,
-        w: x1 - x0,
-        h: bottom - top,
+        w: right - left,
+        h: bottom - top + 1,
     })
 }
 
@@ -279,22 +328,23 @@ fn png_chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc.to_be_bytes());
 }
 
-/// The distinct pixels, sorted, unless there are more than 256.
-fn palette<'a>(rows: impl Iterator<Item = &'a [u32]>) -> Option<Vec<u32>> {
+/// The sorted PNG palette, empty when truecolor is needed.
+fn palette<'a>(rows: impl Iterator<Item = &'a [u32]>) -> Vec<u32> {
     let mut colors = Vec::new();
     let mut last = None;
-    for &p in rows.flatten() {
-        if last != Some(p) {
-            last = Some(p);
-            if let Err(i) = colors.binary_search(&p) {
-                if colors.len() == 256 {
-                    return None;
-                }
-                colors.insert(i, p);
+    for p in rows.flatten().map(|p| p & RGB_MASK) {
+        if last == Some(p) {
+            continue;
+        }
+        last = Some(p);
+        if let Err(i) = colors.binary_search(&p) {
+            if colors.len() == 256 {
+                return Vec::new();
             }
+            colors.insert(i, p);
         }
     }
-    Some(colors)
+    colors
 }
 
 /// Encodes the whole canvas for a headless snapshot.
@@ -316,31 +366,34 @@ fn png(
     mut filter: u8,
     other: Option<u8>,
 ) -> (Vec<u8>, u8) {
-    let rows = (rect.y..rect.y + rect.h).map(|y| &pixels[y * stride + rect.x..][..rect.w]);
+    let rows = rect.rows(pixels, stride);
     let palette = palette(rows.clone());
-    let bits: usize = palette.as_ref().map_or(24, |p| match p.len() {
-        0..=2 => 1,
+    let bits: usize = match palette.len() {
+        0 => 24,
+        1..=2 => 1,
         3..=4 => 2,
         5..=16 => 4,
         _ => 8,
-    });
+    };
     // Filters work on bytes, with whole pixels to the left when they fit.
     let bpp = bits.div_ceil(8);
     let row_len = (rect.w * bits).div_ceil(8);
     let mut scanlines = vec![0; (row_len + 1) * rect.h];
     for (row, scanline) in rows.zip(scanlines.chunks_exact_mut(row_len + 1)) {
         let cur = &mut scanline[1..];
-        if let Some(colors) = &palette {
-            let mut last = (colors[0], 0);
-            for (x, &p) in row.iter().enumerate() {
-                if p != last.0 {
-                    last = (p, colors.partition_point(|&c| c < p) as u8);
+        match palette.as_slice() {
+            [] => rgb_bytes(row, cur),
+            [_] => {} // Every index is already zero.
+            colors => {
+                let mut last = (colors[0], 0);
+                for (x, p) in row.iter().map(|p| p & RGB_MASK).enumerate() {
+                    if p != last.0 {
+                        last = (p, colors.partition_point(|&c| c < p) as u8);
+                    }
+                    let bit = x * bits;
+                    cur[bit / 8] |= last.1 << (8 - bits - bit % 8);
                 }
-                let bit = x * bits;
-                cur[bit / 8] |= last.1 << (8 - bits - bit % 8);
             }
-        } else {
-            rgb_bytes(row, cur);
         }
     }
     let compress = |rows, filter| compress_rows(rows, row_len + 1, bpp, filter);
@@ -355,14 +408,14 @@ fn png(
     ihdr[..4].copy_from_slice(&(rect.w as u32).to_be_bytes());
     ihdr[4..8].copy_from_slice(&(rect.h as u32).to_be_bytes());
     ihdr[8] = bits.min(8) as u8; // bit depth
-    ihdr[9] = if palette.is_some() { 3 } else { 2 }; // indexed or truecolor
-    let mut out = Vec::with_capacity(idat.len() + 64 + 3 * 256);
+    ihdr[9] = if palette.is_empty() { 2 } else { 3 }; // indexed or truecolor
+    let mut out = Vec::with_capacity(idat.len() + 69 + 3 * palette.len());
     out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
     png_chunk(&mut out, *b"IHDR", &ihdr);
-    if let Some(colors) = &palette {
+    if !palette.is_empty() {
         let mut bytes = [0; 3 * 256];
-        let plte = &mut bytes[..colors.len() * 3];
-        rgb_bytes(colors, plte);
+        let plte = &mut bytes[..palette.len() * 3];
+        rgb_bytes(&palette, plte);
         png_chunk(&mut out, *b"PLTE", plte);
     }
     png_chunk(&mut out, *b"IDAT", &idat);
@@ -496,6 +549,10 @@ mod tests {
             decode(&png(&pixels, 2, square, UP, None).0),
             (2, 3, palette, up)
         );
+        // Varying the padding byte must not expand the palette.
+        let padded = [0x0011_2233, 0xff11_2233];
+        let padded = decode(&snapshot(&padded, 2, 1));
+        assert_eq!(padded, (1, 3, vec![0x11, 0x22, 0x33], vec![UP, 0]));
         // A byte per pixel from 17 colors, so sub takes the byte on the left.
         let pixels: Vec<u32> = (0..17).rev().collect();
         let row = Rect::full(17, 1);
@@ -510,6 +567,7 @@ mod tests {
     fn damage_finds_bounding_box() {
         let prev = [0; 16];
         let mut cur = prev;
+        cur.fill(0xff00_0000); // Padding alone is invisible.
         cur[0] = 1; // Outside the band.
         cur[4 + 2] = 1;
         cur[2 * 4 + 1] = 1;
@@ -548,7 +606,7 @@ mod tests {
         };
         let mut renderer = Renderer::new();
         renderer.threads = 3;
-        let mut pixels = vec![0; layout.width * layout.height];
+        let mut pixels = vec![0xff00_0000; layout.width * layout.height];
         let mut out = Vec::new();
         renderer.frame(pixels.clone(), layout, &mut out);
         let placement = str::from_utf8(&out).expect("ASCII");
@@ -558,16 +616,15 @@ mod tests {
             "the new image is already black"
         );
 
-        pixels[4] = 1;
-        pixels[130 * layout.width + 2] = 1;
+        pixels[4] = 0xff12_3456;
+        pixels[130 * layout.width + 2] = 0x12_3456;
         out.clear();
         renderer.frame(pixels.clone(), layout, &mut out);
         let mut edits = str::from_utf8(&out).expect("ASCII").split("a=f,").skip(1);
         for position in [",x=4,y=0,", ",x=2,y=130,"] {
-            assert!(
-                edits.next().expect("frame edit").contains(position),
-                "{position}"
-            );
+            let edit = edits.next().expect("frame edit");
+            assert!(edit.contains(position), "{position}");
+            assert!(edit.contains("f=24,s=1,v=1,m=0;EjRW"), "one raw RGB pixel");
         }
         assert!(edits.next().is_none(), "only two bands changed");
 
