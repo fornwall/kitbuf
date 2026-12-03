@@ -96,18 +96,18 @@ impl Builder {
     /// Fails if there is no terminal, or if it does not support the kitty
     /// graphics protocol with animation (Ghostty 1.4+ and kitty 0.49+ do).
     pub fn open(self) -> io::Result<Window> {
-        let (term, snapshot, size) = if let Some(path) = std::env::var_os("KITBUF_SNAPSHOT") {
+        let (output, size) = if let Some(path) = std::env::var_os("KITBUF_SNAPSHOT") {
             let env = |name| std::env::var(name).ok();
             let (w, h) = env("KITBUF_SNAPSHOT_SIZE")
                 .and_then(|s| {
-                    s.split_once('x')
-                        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+                    let (w, h) = s.split_once('x')?;
+                    Some((w.parse().ok()?, h.parse().ok()?))
                 })
                 .unwrap_or((1600, 900));
             let frames_left = env("KITBUF_SNAPSHOT_FRAMES")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(60);
-            let snapshot = Snapshot {
+            let output = Output::Snapshot {
                 path: path.into(),
                 frames_left,
             };
@@ -117,21 +117,19 @@ impl Builder {
                 width_px: w,
                 height_px: h,
             };
-            (None, Some(snapshot), size)
+            (output, size)
         } else {
             let (term, size) = Term::open(self.background)?;
-            (Some(term), None, size)
+            (Output::Terminal(Box::new(term)), size)
         };
         let mut window = Window {
-            term,
-            snapshot,
+            output,
             open: true,
             scale: self.scale,
             size: TermSize::default(),
             width: 0,
             height: 0,
             pixels: Vec::new(),
-            overlay: Overlay::default(),
             dialog: None,
             events: VecDeque::new(),
             keys: Vec::new(),
@@ -148,7 +146,6 @@ impl Builder {
                 since: Instant::now(),
                 value: 0.0,
             },
-            last_layout: None,
         };
         window.resize(size);
         window.events.clear();
@@ -164,8 +161,7 @@ impl Builder {
 /// restores the terminal.
 #[derive(Debug)]
 pub struct Window {
-    term: Option<Term>,
-    snapshot: Option<Snapshot>,
+    output: Output,
     /// False once closed by ctrl+c or a failing terminal.
     open: bool,
     scale: u32,
@@ -173,7 +169,6 @@ pub struct Window {
     width: usize,
     height: usize,
     pixels: Vec<u32>,
-    overlay: Overlay,
     dialog: Option<Dialog>,
     /// Events for [`Window::next_event`] to return.
     events: VecDeque<Event>,
@@ -189,13 +184,14 @@ pub struct Window {
     /// When the next frame may be sent.
     next_frame: Instant,
     fps: Fps,
-    last_layout: Option<Layout>,
 }
 
 /// The live terminal connection.
 #[derive(Debug)]
 struct Term {
     tty: Tty,
+    overlay: Overlay,
+    last_layout: Option<Layout>,
     parser: Parser,
     pending: Vec<Input>,
     pixel_mouse: bool,
@@ -231,12 +227,14 @@ enum Job {
     Close,
 }
 
-/// Headless mode for screenshots and tests, enabled by `KITBUF_SNAPSHOT`.
 #[derive(Debug)]
-struct Snapshot {
-    path: PathBuf,
-    /// Frames to show before saving the canvas to `path` and closing.
-    frames_left: u32,
+enum Output {
+    Terminal(Box<Term>),
+    /// Save the canvas to a PNG after the requested number of frames.
+    Snapshot {
+        path: PathBuf,
+        frames_left: u32,
+    },
 }
 
 #[derive(Debug)]
@@ -370,7 +368,9 @@ impl Window {
     /// Like the pixels, text is drawn per frame: call this before every
     /// [`present`](Self::present) that should show it.
     pub fn text(&mut self, col: i32, row: i32, text: impl Into<Text>) {
-        self.overlay.put(col, row, &text.into());
+        if let Output::Terminal(term) = &mut self.output {
+            term.overlay.put(col, row, &text.into());
+        }
     }
 
     /// Opens a modal dialog with the message and OK and Cancel buttons.
@@ -395,107 +395,67 @@ impl Window {
         if !self.open {
             return Ok(());
         }
-        if let Some(term) = &mut self.term
-            && let Err(e) = term.wait_ready(self.next_frame)
-        {
-            self.open = false;
-            return Err(e);
-        }
-        self.fps.tick();
-        if self.fps.show {
-            let label = format!("{} fps", self.fps.value.round() as u32);
-            let (cols, rows) = self.cells();
-            let col = cols - label.len() as i32;
-            self.overlay.put(col, rows - 1, &Text::new(label).dim());
-        }
-        if let Some(dialog) = &self.dialog {
-            dialog.draw(&mut self.overlay);
-        }
-        let layout = Layout {
-            width: self.width,
-            height: self.height,
-            cols: self.size.cols,
-            rows: self.size.rows,
-        };
-        if self.last_layout != Some(layout) {
-            // A new image clears the screen, text included.
-            self.overlay.forget_screen();
-            self.last_layout = Some(layout);
-        }
-        let mut text = Vec::new();
-        self.overlay.flush(&mut text);
-        self.next_frame = (self.next_frame + self.frame_interval).max(Instant::now());
-        if let Some(snapshot) = &mut self.snapshot {
-            snapshot.frames_left = snapshot.frames_left.saturating_sub(1);
-            if snapshot.frames_left == 0 {
-                self.open = false;
-                let rect = Rect::full(self.width, self.height);
-                std::fs::write(
-                    &snapshot.path,
-                    kitty::png(&self.pixels, self.width, rect, kitty::UP),
-                )?;
+        match &mut self.output {
+            Output::Terminal(term) => {
+                let layout = Layout {
+                    width: self.width,
+                    height: self.height,
+                    cols: self.size.cols,
+                    rows: self.size.rows,
+                };
+                term.present(
+                    self.next_frame,
+                    &self.pixels,
+                    layout,
+                    &mut self.fps,
+                    self.dialog.as_ref(),
+                )
+                .inspect_err(|_| self.open = false)?;
             }
-            return Ok(());
+            Output::Snapshot { path, frames_left } => {
+                *frames_left = frames_left.saturating_sub(1);
+                if *frames_left == 0 {
+                    self.open = false;
+                    let rect = Rect::full(self.width, self.height);
+                    std::fs::write(path, kitty::png(&self.pixels, self.width, rect, kitty::UP))?;
+                }
+            }
         }
-        let Some(term) = &mut self.term else {
-            return Ok(());
-        };
-        let mut pixels = std::mem::take(&mut lock_queue(&term.queue).spare);
-        pixels.clone_from(&self.pixels);
-        let job = Job::Frame {
-            pixels,
-            layout,
-            text,
-        };
-        if let Err(e) = term.send(job) {
-            self.open = false;
-            return Err(e);
-        }
-        term.in_flight += 1;
-        term.sent_at = Instant::now();
+        self.next_frame = (self.next_frame + self.frame_interval).max(Instant::now());
         Ok(())
     }
 
     /// When the next frame is due, if one is wanted and the terminal has room for it.
     fn redraw_due(&self) -> Option<Instant> {
-        let wanted = self.continuous || self.redraw || self.snapshot.is_some();
-        let room = self.term.as_ref().is_none_or(Term::has_room);
-        (wanted && room).then_some(self.next_frame)
+        let ready = match &self.output {
+            Output::Terminal(term) => (self.continuous || self.redraw) && term.has_room(),
+            Output::Snapshot { .. } => true,
+        };
+        ready.then_some(self.next_frame)
     }
 
     /// Reads and handles input, waiting up to `timeout` for some to arrive.
     fn wait_input(&mut self, timeout: Duration) {
-        match &mut self.term {
-            Some(term) => {
-                if term.wait_input(timeout).is_err() {
-                    self.open = false;
-                }
-            }
+        let Output::Terminal(term) = &mut self.output else {
             // Snapshots always want a frame, so the timeout is finite.
-            None => thread::sleep(timeout),
+            thread::sleep(timeout);
+            return;
+        };
+        if term.wait_input(timeout).is_err() {
+            self.open = false;
         }
-        self.handle_pending();
-    }
-
-    /// Handles the input read from the terminal so far.
-    fn handle_pending(&mut self) {
-        let inputs = self
-            .term
-            .as_mut()
-            .map_or_default(|t| std::mem::take(&mut t.pending));
-        for input in inputs {
-            self.handle(input);
+        let (key_releases, pixel_mouse) = (term.key_releases, term.pixel_mouse);
+        for input in std::mem::take(&mut term.pending) {
+            self.handle(input, key_releases, pixel_mouse);
         }
     }
 
-    fn handle(&mut self, input: Input) {
+    fn handle(&mut self, input: Input, key_releases: bool, pixel_mouse: bool) {
         match input {
             Input::Key(key) => {
                 if key.state == KeyState::Release {
                     self.keys.retain(|&k| k != key.key);
-                } else if self.term.as_ref().is_some_and(|t| t.key_releases)
-                    && !self.keys.contains(&key.key)
-                {
+                } else if key_releases && !self.keys.contains(&key.key) {
                     self.keys.push(key.key);
                 }
                 if is_quit(&key) {
@@ -512,7 +472,7 @@ impl Window {
                 }
             }
             Input::Mouse(raw) => {
-                let event = self.map_mouse(raw);
+                let event = self.map_mouse(raw, pixel_mouse);
                 self.mouse = Some((event.x, event.y));
                 if let Some(dialog) = &mut self.dialog {
                     self.redraw = true;
@@ -536,10 +496,9 @@ impl Window {
         }
     }
 
-    fn map_mouse(&self, raw: RawMouse) -> MouseEvent {
+    fn map_mouse(&self, raw: RawMouse, pixel_mouse: bool) -> MouseEvent {
         let TermSize { cols, rows, .. } = self.size;
         let (cell_w, cell_h) = self.cell_size();
-        let pixel_mouse = self.term.as_ref().is_some_and(|t| t.pixel_mouse);
         let (px, py) = if pixel_mouse {
             (raw.x as f32, raw.y as f32)
         } else {
@@ -585,8 +544,10 @@ impl Window {
         {
             return;
         }
-        if (size.cols, size.rows) != (self.size.cols, self.size.rows) {
-            self.overlay.reset(size.cols, size.rows);
+        if let Output::Terminal(term) = &mut self.output
+            && (size.cols, size.rows) != (self.size.cols, self.size.rows)
+        {
+            term.overlay.reset(size.cols, size.rows);
         }
         self.size = size;
         self.update_canvas();
@@ -616,7 +577,7 @@ fn is_quit(key: &KeyEvent) -> bool {
 
 impl Drop for Window {
     fn drop(&mut self) {
-        if let Some(term) = self.term.take() {
+        if let Output::Terminal(term) = &mut self.output {
             term.close();
         }
     }
@@ -663,6 +624,8 @@ impl Term {
     fn open(background: u32) -> io::Result<(Self, TermSize)> {
         let mut term = Self {
             tty: Tty::open()?,
+            overlay: Overlay::default(),
+            last_layout: None,
             parser: Parser::default(),
             pending: Vec::new(),
             pixel_mouse: false,
@@ -867,6 +830,43 @@ impl Term {
         }
     }
 
+    fn present(
+        &mut self,
+        deadline: Instant,
+        canvas: &[u32],
+        layout: Layout,
+        fps: &mut Fps,
+        dialog: Option<&Dialog>,
+    ) -> io::Result<()> {
+        self.wait_ready(deadline)?;
+        fps.tick();
+        if fps.show {
+            let label = format!("{} fps", fps.value.round() as u32);
+            let col = i32::from(layout.cols) - label.len() as i32;
+            self.overlay
+                .put(col, i32::from(layout.rows) - 1, &Text::new(label).dim());
+        }
+        if let Some(dialog) = dialog {
+            dialog.draw(&mut self.overlay);
+        }
+        if self.last_layout.replace(layout) != Some(layout) {
+            // A new image clears the screen, text included.
+            self.overlay.forget_screen();
+        }
+        let mut text = Vec::new();
+        self.overlay.flush(&mut text);
+        let mut pixels = std::mem::take(&mut lock_queue(&self.queue).spare);
+        canvas.clone_into(&mut pixels);
+        self.send(Job::Frame {
+            pixels,
+            layout,
+            text,
+        })?;
+        self.in_flight += 1;
+        self.sent_at = Instant::now();
+        Ok(())
+    }
+
     /// Hands a job to the writer thread, failing with its error if it stopped.
     fn send(&mut self, job: Job) -> io::Result<()> {
         if let Some(writer) = &self.writer
@@ -889,7 +889,7 @@ impl Term {
     /// Then waits briefly for the device attributes reply, which comes after
     /// any other replies still on their way, so that they do not end up in
     /// the shell.
-    fn close(mut self) {
+    fn close(&mut self) {
         if self.send(Job::Close).is_ok()
             && let Some(writer) = self.writer.take()
         {
