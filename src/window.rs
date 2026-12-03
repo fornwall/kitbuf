@@ -217,8 +217,6 @@ struct Term {
 struct Queue {
     jobs: VecDeque<Job>,
     closed: bool,
-    /// What close must write to finish an interrupted escape sequence or frame.
-    end_frame: &'static [u8],
     /// Mode query the writer is waiting for between bursts of a large frame.
     waiting_for_mode: Option<u32>,
     /// A pixel buffer the writer is done with, or an empty one.
@@ -873,15 +871,18 @@ impl Term {
 
     /// Takes over the tty from the writer, even in the middle of a frame.
     fn close(&mut self) {
-        let mut out = {
+        {
             let mut queue = lock_queue(&self.queue);
             queue.closed = true;
             queue.jobs.clear();
-            queue.end_frame.to_vec()
-        };
+        }
         if let Some(writer) = &self.writer {
             writer.thread().unpark();
         }
+        // ST and SYNC_END are harmless between frames, and also finish a
+        // partial command and synchronized update after a short write.
+        let mut out = b"\x1b\\".to_vec();
+        out.extend_from_slice(SYNC_END);
         // A delete command also cancels a chunked upload.
         kitty::delete_canvas(&mut out);
         out.extend_from_slice(TEARDOWN);
@@ -947,7 +948,7 @@ fn writer(file: &File, queue: &Mutex<Queue>, pace_uploads: bool) -> io::Result<(
                 .and_then(|tail| tail.windows(2).position(|w| w[0] == 0x1b && w[1] != b'\\'))
         {
             let (burst, rest) = bytes.split_at(BURST_BYTES + boundary);
-            write_bytes(file, queue, burst, SYNC_END)?;
+            write_bytes(file, queue, burst)?;
             bytes = rest;
 
             // One burst can travel while the previous query makes its round trip.
@@ -955,43 +956,30 @@ fn writer(file: &File, queue: &Mutex<Queue>, pace_uploads: bool) -> io::Result<(
             while lock_queue(queue).waiting_for_mode.is_some() {
                 thread::park_timeout(ACK_TIMEOUT);
                 if lock_queue(queue).waiting_for_mode.is_some() {
-                    write_bytes(file, queue, checkpoints[1].1, SYNC_END)?;
+                    write_bytes(file, queue, checkpoints[1].1)?;
                 }
             }
             let (mode, query) = checkpoints[0];
             checkpoints.swap(0, 1);
             lock_queue(queue).waiting_for_mode = Some(mode);
-            write_bytes(file, queue, query, SYNC_END)?;
+            write_bytes(file, queue, query)?;
         }
-        write_bytes(file, queue, bytes, b"")?;
+        write_bytes(file, queue, bytes)?;
     }
 }
 
-fn write_bytes(
-    file: &File,
-    queue: &Mutex<Queue>,
-    mut bytes: &[u8],
-    end_frame: &'static [u8],
-) -> io::Result<()> {
+fn write_bytes(file: &File, queue: &Mutex<Queue>, mut bytes: &[u8]) -> io::Result<()> {
     while !bytes.is_empty() {
         // Close can take ownership between any two nonblocking writes.
-        let mut state = lock_queue(queue);
+        let state = lock_queue(queue);
         if state.closed {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        let advanced = sys::write_some(file, &mut bytes)?;
-        if advanced {
-            // A short write may stop inside an APC. Terminate it before cleanup.
-            state.end_frame = if bytes.is_empty() {
-                end_frame
-            } else {
-                b"\x1b\\\x1b[?2026l"
-            };
+        if sys::write_some(file, &mut bytes)? {
+            continue;
         }
         drop(state);
-        if !advanced {
-            sys::wait(file, Interest::Write, Duration::from_millis(250))?;
-        }
+        sys::wait(file, Interest::Write, Duration::from_millis(250))?;
     }
     Ok(())
 }
