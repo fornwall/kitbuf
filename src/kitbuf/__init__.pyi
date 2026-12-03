@@ -192,6 +192,10 @@ class Window:
     number of pixels to draw. `max_fps` limits the frame rate (0 removes the
     limit). Set `continuous=False` for on-demand drawing or `show_fps=True` to
     display the frame rate. `background` is the 0x00RRGGBB color around the canvas.
+    Properties of the same names change these three while the window is open.
+
+    Once the window is closed, `next_event` returns None and the other methods
+    and properties raise `ValueError`.
     """
 
     def __new__(
@@ -220,10 +224,12 @@ class Window:
 
         Raises `OSError` if the terminal fails, which also closes the window.
         """
+    @property
     def size(self) -> tuple[int, int]:
-        """Return the canvas width and height in pixels."""
+        """The canvas width and height in pixels."""
+    @property
     def cells(self) -> tuple[int, int]:
-        """Return the terminal width and height in text cells."""
+        """The terminal width and height in text cells."""
     def present(self, pixels: Buffer) -> None:
         """Show a full frame from a C-contiguous buffer, in row order from the top left.
 
@@ -256,18 +262,31 @@ class Window:
         """Show an OK / Cancel dialog. It consumes key and mouse input until answered with `Event.Dialog`."""
     def request_redraw(self) -> None:
         """Request a redraw when drawing on demand. A resize also requests a redraw."""
-    def set_continuous(self, continuous: bool) -> None:
-        """Enable continuous redraw events for animation or disable them for on-demand drawing."""
+    @property
+    def continuous(self) -> bool:
+        """Whether redraw events arrive continuously for animation.
+
+        Set it to False to redraw only after `request_redraw` or a resize.
+        """
+    @continuous.setter
+    def continuous(self, continuous: bool) -> None: ...
+    @property
     def scale(self) -> int:
-        """Return the canvas pixel size in terminal pixels."""
-    def set_scale(self, scale: int) -> None:
-        """Change the pixel size. A change in canvas dimensions produces an `Event.Resize`."""
+        """The canvas pixel size in terminal pixels.
+
+        Setting it resizes the canvas. A change in canvas dimensions produces an
+        `Event.Resize`.
+        """
+    @scale.setter
+    def scale(self, scale: int) -> None: ...
+    @property
     def show_fps(self) -> bool:
-        """Return whether the frame rate counter is visible."""
-    def set_show_fps(self, show: bool) -> None:
-        """Show or hide the frame rate counter in the lower right corner."""
+        """Whether the frame rate counter shows in the lower right corner."""
+    @show_fps.setter
+    def show_fps(self, show_fps: bool) -> None: ...
+    @property
     def mouse_pos(self) -> tuple[float, float] | None:
-        """Return the latest pointer position in canvas pixels, or None before the first mouse event."""
+        """The latest pointer position in canvas pixels, or None before the first mouse event."""
     def is_key_down(self, key: str) -> bool:
         """Return whether a key is held. Pass a name from `Event.Key.key`.
 

@@ -22,6 +22,8 @@ pyo3::create_exception!(
 #[pyclass(module = "kitbuf")]
 struct Window {
     inner: Option<NativeWindow>,
+    /// The core window has a setter for this but no getter.
+    continuous: bool,
 }
 
 impl Window {
@@ -65,6 +67,7 @@ impl Window {
         })?;
         Ok(Self {
             inner: Some(window),
+            continuous,
         })
     }
 
@@ -107,34 +110,52 @@ impl Window {
     }
 
     /// Canvas size (width, height) in pixels.
+    #[getter]
     fn size(&self) -> PyResult<(usize, usize)> {
         Ok(self.inner()?.size())
     }
 
     /// Terminal size (columns, rows) in text cells.
+    #[getter]
     fn cells(&self) -> PyResult<(i32, i32)> {
         Ok(self.inner()?.cells())
     }
 
     /// Size of a canvas pixel in terminal pixels.
+    #[getter]
     fn scale(&self) -> PyResult<u32> {
         Ok(self.inner()?.scale())
     }
 
-    /// Resize the canvas by changing the size of its pixels.
+    #[setter]
     fn set_scale(&mut self, scale: u32) -> PyResult<()> {
         self.inner_mut()?.set_scale(scale);
         Ok(())
     }
 
     /// Whether the frame rate counter is visible.
+    #[getter]
     fn show_fps(&self) -> PyResult<bool> {
         Ok(self.inner()?.show_fps())
     }
 
-    /// Show or hide the frame rate counter.
-    fn set_show_fps(&mut self, show: bool) -> PyResult<()> {
-        self.inner_mut()?.set_show_fps(show);
+    #[setter]
+    fn set_show_fps(&mut self, show_fps: bool) -> PyResult<()> {
+        self.inner_mut()?.set_show_fps(show_fps);
+        Ok(())
+    }
+
+    /// Whether redraw events arrive continuously rather than on demand.
+    #[getter]
+    fn continuous(&self) -> PyResult<bool> {
+        self.inner()?;
+        Ok(self.continuous)
+    }
+
+    #[setter]
+    fn set_continuous(&mut self, continuous: bool) -> PyResult<()> {
+        self.inner_mut()?.set_continuous(continuous);
+        self.continuous = continuous;
         Ok(())
     }
 
@@ -144,13 +165,8 @@ impl Window {
         Ok(())
     }
 
-    /// Choose between continuous animation and drawing on demand.
-    fn set_continuous(&mut self, continuous: bool) -> PyResult<()> {
-        self.inner_mut()?.set_continuous(continuous);
-        Ok(())
-    }
-
     /// Most recent mouse position (x, y) in canvas pixels, or None.
+    #[getter]
     fn mouse_pos(&self) -> PyResult<Option<(f32, f32)>> {
         Ok(self.inner()?.mouse_pos())
     }

@@ -203,7 +203,7 @@ def main():
                 case Event.Focus(focused=False):
                     demo.mouse("release", "left", 0, 0)
                 case Event.Redraw():
-                    _, rows = window.cells()
+                    _, rows = window.cells
                     status = "Paused" if demo.paused else "Playing"
                     window.text(1, 0, "KITBUF + MATPLOTLIB", fg=0xDCF4FF, bold=True)
                     window.text(
@@ -212,11 +212,11 @@ def main():
                         f"{status}   Space: play/pause   R: reset   Q: quit",
                         fg=0xAABBD0,
                     )
-                    window.present(demo.draw(*window.size()))
+                    window.present(demo.draw(*window.size))
                     continue
                 case _:
                     continue
-            window.set_continuous(not demo.paused)
+            window.continuous = not demo.paused
             window.request_redraw()
 
 
@@ -236,7 +236,7 @@ if __name__ == "__main__":
   Annotate event handlers with `WindowEvent`, the union of these variants, so
   type checkers can confirm that a `match` covers them all. `KeyState`,
   `MouseKind` and `Button` name the string values of event fields.
-- On `Event.Redraw`, use `window.size()` for the canvas width and height in
+- On `Event.Redraw`, use `window.size` for the canvas width and height in
   pixels. Draw into your buffer and call `window.present(pixels)`. Resize the
   buffer when the canvas size changes.
 - Pixels are native-endian `0x00RRGGBB` words in row order, top to bottom.
@@ -246,15 +246,15 @@ if __name__ == "__main__":
   RGB24 and Skia's opaque BGRA8888 surfaces can share this buffer. Flush a
   Cairo surface before presenting it and wait for `present` to return before
   another thread writes to the buffer.
-- Call `window.set_continuous(False)` to draw on demand. Call
+- Set `window.continuous = False` to draw on demand. Call
   `window.request_redraw()` when the next frame is ready to draw.
-- Use `window.is_key_down(key)` and `window.mouse_pos()` to poll input state.
+- Use `window.is_key_down(key)` and `window.mouse_pos` to poll input state.
 - Call `window.text(col, row, text, ...)` to overlay styled text for the next
-  frame. `window.cells()` gives the terminal size in text cells.
+  frame. `window.cells` gives the terminal size in text cells.
 - Call `window.dialog(message)` for an OK / Cancel dialog and handle its result
   with `Event.Dialog(ok=...)`.
-- Use `window.set_scale(scale)` to change the pixel size and
-  `window.set_show_fps(show)` to toggle the frame rate counter.
+- Set `window.scale` to change the pixel size and `window.show_fps` to toggle
+  the frame rate counter.
 
 ## License
 

@@ -8,7 +8,7 @@ from kitbuf import Button, Event, KeyState, MouseKind, Window, WindowEvent, rgb
 
 def draw() -> None:
     with Window(scale=2, continuous=False) as window:
-        width, height = window.size()
+        width, height = window.size
         pixels = array("I", [rgb(12, 34, 56)]) * (width * height)
         for event in window:
             match event:
@@ -55,12 +55,22 @@ def handle_window(window: Window) -> None:
         handle(event)
 
 
+def properties(window: Window) -> None:
+    assert_type(window.cells, tuple[int, int])
+    assert_type(window.mouse_pos, tuple[float, float] | None)
+    window.scale += 1
+    window.continuous = not window.continuous
+    window.show_fps = not window.show_fps
+
+
 def invalid_calls(window: Window, key: Event.Key) -> None:
     # Each ignore must suppress an error in both checkers.
     # pyrefly: ignore[bad-argument-type]
     window.present([1, 2, 3])  # ty: ignore[invalid-argument-type]
     # pyrefly: ignore[bad-argument-type]
-    window.set_scale("two")  # ty: ignore[invalid-argument-type]
+    window.scale = "two"  # ty: ignore[invalid-assignment]
+    # pyrefly: ignore[read-only]
+    window.size = (1, 1)  # ty: ignore[invalid-assignment]
     # pyrefly: ignore[missing-attribute]
     key.button  # ty: ignore[missing-attribute]
     # pyrefly: ignore[bad-assignment]

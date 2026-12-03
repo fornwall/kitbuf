@@ -129,7 +129,7 @@ class PackageTests(unittest.TestCase):
             try:
                 with kitbuf.Window(max_fps=5, continuous=False) as window:
                     window.next_event()
-                    width, height = window.size()
+                    width, height = window.size
                     pixels = bytes(4 * width * height)
                     window.present(pixels)
                     before = calls
@@ -213,7 +213,7 @@ class WindowTests(unittest.TestCase):
         for label, pixels in samples.items():
             with self.subTest(label=label), kitbuf.Window(scale=1, max_fps=0) as window:
                 self.assertIsInstance(window.next_event(), kitbuf.Event.Redraw)
-                self.assertEqual(window.size(), (4, 2))
+                self.assertEqual(window.size, (4, 2))
                 window.present(pixels)
                 if pixels is exporter:
                     self.assertEqual(calls, ["acquire", "release"])
@@ -246,19 +246,34 @@ class WindowTests(unittest.TestCase):
     def test_resize_and_event_iteration(self):
         with kitbuf.Window(scale=1, max_fps=0, continuous=False) as window:
             self.assertIsInstance(next(window), kitbuf.Event.Redraw)
-            window.set_scale(2)
+            window.scale = 2
             event = next(window)
             self.assertIsInstance(event, kitbuf.Event.Resize)
             self.assertEqual((event.width, event.height), (2, 1))
-            self.assertEqual(window.size(), (2, 1))
+            self.assertEqual((window.size, window.scale), ((2, 1), 2))
             self.assertIsInstance(next(window), kitbuf.Event.Redraw)
             window.present(bytes(8))
             self.assertEqual(list(window), [])
+
+    def test_properties(self):
+        with kitbuf.Window(scale=1, max_fps=0, continuous=False) as window:
+            self.assertEqual((window.size, window.cells, window.scale), ((4, 2), (1, 1), 1))
+            self.assertEqual((window.continuous, window.show_fps), (False, False))
+            self.assertIsNone(window.mouse_pos)
+            window.continuous = True
+            window.show_fps = True
+            self.assertEqual((window.continuous, window.show_fps), (True, True))
+            for name in ("size", "cells", "mouse_pos"):
+                with self.subTest(name=name), self.assertRaises(AttributeError):
+                    setattr(window, name, None)
 
     def test_close_after_exception(self):
         with self.assertRaisesRegex(RuntimeError, "test"), kitbuf.Window() as window:
             raise RuntimeError("test")
         self.assertIsNone(window.next_event())
         window.close()
-        with self.assertRaises(ValueError):
-            window.size()
+        for name in ("size", "cells", "scale", "show_fps", "continuous", "mouse_pos"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "window is closed"):
+                getattr(window, name)
+        with self.assertRaisesRegex(ValueError, "window is closed"):
+            window.scale = 1

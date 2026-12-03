@@ -28,13 +28,13 @@ with Window(continuous=False) as window:
                 color, alternate = alternate, color
                 window.request_redraw()
             case Event.Redraw():
-                width, height = window.size()
+                width, height = window.size
                 pixels = array("I", [color]) * (width * height)
                 window.text(1, 1, "Space changes color. Q quits.", bold=True)
                 window.present(pixels)
 ```
 
-The window requests a redraw on startup and after a resize. Read `size()` at
+The window requests a redraw on startup and after a resize. Read `size` at
 redraw time so the buffer always fits. Each pixel is a native-endian
 `0x00RRGGBB` word, with rows ordered from the top left. Text coordinates are
 terminal cells. Submit the text again for each frame that should display it.

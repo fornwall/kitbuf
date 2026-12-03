@@ -166,7 +166,7 @@ def main():
                 case Event.Focus(focused=False):
                     demo.mouse("release", "left", 0, 0)
                 case Event.Redraw():
-                    _, rows = window.cells()
+                    _, rows = window.cells
                     status = "Paused" if demo.paused else "Playing"
                     window.text(1, 0, "KITBUF + MATPLOTLIB", fg=0xDCF4FF, bold=True)
                     window.text(
@@ -175,11 +175,11 @@ def main():
                         f"{status}   Space: play/pause   R: reset   Q: quit",
                         fg=0xAABBD0,
                     )
-                    window.present(demo.draw(*window.size()))
+                    window.present(demo.draw(*window.size))
                     continue
                 case _:
                     continue
-            window.set_continuous(not demo.paused)
+            window.continuous = not demo.paused
             window.request_redraw()
 
 
