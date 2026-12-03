@@ -816,13 +816,12 @@ impl Term {
                     "the terminal went away",
                 ));
             }
-            self.parser.push(&buf[..n]);
+            self.parser.push(&buf[..n], &mut self.pending);
             timeout = Duration::ZERO;
             if n < buf.len() {
                 break;
             }
         }
-        self.parser.parse(false, &mut self.pending);
         let before = self.pending.len();
         self.pending.retain(|i| !matches!(i, Input::StatusOk));
         self.in_flight = self.in_flight.saturating_sub(before - self.pending.len());
@@ -853,7 +852,7 @@ impl Term {
         if self.parser.has_pending() {
             // Possibly a lone escape key press: give the rest a moment to arrive.
             self.read(ESCAPE_TIMEOUT)?;
-            self.parser.parse(true, &mut self.pending);
+            self.parser.flush_escape(&mut self.pending);
         }
         if self.poll_size {
             self.pending.push(Input::Resize(self.tty.size()?));

@@ -223,30 +223,25 @@ pub(crate) struct Parser {
 }
 
 impl Parser {
-    pub(crate) fn push(&mut self, bytes: &[u8]) {
+    /// Parses complete events and keeps the unfinished suffix for the next read.
+    pub(crate) fn push(&mut self, bytes: &[u8], out: &mut Vec<Input>) {
         self.buf.extend_from_slice(bytes);
+        let mut rest = self.buf.as_slice();
+        while !rest.is_empty()
+            && let Step::Done(len, input) = parse_one(rest)
+        {
+            out.extend(input);
+            rest = &rest[len..];
+        }
+        self.buf.drain(..self.buf.len() - rest.len());
     }
 
-    /// Parses everything complete in the buffer. With `flush`, a trailing lone
-    /// escape byte is reported as the escape key instead of waiting for more.
-    pub(crate) fn parse(&mut self, flush: bool, out: &mut Vec<Input>) {
-        let mut pos = 0;
-        while pos < self.buf.len() {
-            match parse_one(&self.buf[pos..]) {
-                Step::Done(len, input) => {
-                    pos += len;
-                    out.extend(input);
-                }
-                Step::Incomplete => {
-                    if flush && self.buf.len() - pos == 1 && self.buf[pos] == ESC {
-                        out.push(key_press(Key::Escape, Mods::default(), None));
-                        pos += 1;
-                    }
-                    break;
-                }
-            }
+    /// After a timeout, a lone escape byte is the escape key.
+    pub(crate) fn flush_escape(&mut self, out: &mut Vec<Input>) {
+        if self.buf == [ESC] {
+            self.buf.clear();
+            out.push(key_press(Key::Escape, Mods::default(), None));
         }
-        self.buf.drain(..pos);
     }
 
     pub(crate) const fn has_pending(&self) -> bool {
@@ -269,28 +264,22 @@ const fn key_press(key: Key, mods: Mods, text: Option<String>) -> Input {
 }
 
 fn parse_one(b: &[u8]) -> Step {
-    match b[0] {
-        ESC => parse_escape(b),
-        b'\r' | b'\n' => Step::Done(1, Some(key_press(Key::Enter, Mods::default(), None))),
-        b'\t' => Step::Done(1, Some(key_press(Key::Tab, Mods::default(), None))),
-        0x7f | 0x08 => Step::Done(1, Some(key_press(Key::Backspace, Mods::default(), None))),
-        0 => Step::Done(1, Some(key_press(Key::Char(' '), ctrl(), None))),
-        c @ 1..=26 => Step::Done(
-            1,
-            Some(key_press(Key::Char(char::from(b'a' + c - 1)), ctrl(), None)),
-        ),
-        c if c < 0x20 => Step::Done(1, None),
-        _ => parse_utf8(b),
-    }
-}
-
-const fn ctrl() -> Mods {
-    Mods {
-        shift: false,
+    let plain = Mods::default();
+    let ctrl = Mods {
         ctrl: true,
-        alt: false,
-        super_key: false,
-    }
+        ..plain
+    };
+    let (key, mods) = match b[0] {
+        ESC => return parse_escape(b),
+        b'\r' | b'\n' => (Key::Enter, plain),
+        b'\t' => (Key::Tab, plain),
+        0x7f | 0x08 => (Key::Backspace, plain),
+        0 => (Key::Char(' '), ctrl),
+        c @ 1..=26 => (Key::Char(char::from(b'a' + c - 1)), ctrl),
+        c if c < 0x20 => return Step::Done(1, None),
+        _ => return parse_utf8(b),
+    };
+    Step::Done(1, Some(key_press(key, mods, None)))
 }
 
 /// A character key in legacy (non kitty protocol) input, with shift if uppercase.
@@ -329,7 +318,10 @@ fn parse_escape(b: &[u8]) -> Step {
         b'_' | b'P' | b']' | b'^' | b'X' => parse_string(b),
         b'O' => match b.get(2) {
             None => Step::Incomplete,
-            Some(&f) => Step::Done(3, letter_key(f, Mods::default(), KeyState::Press)),
+            Some(&f) => Step::Done(
+                3,
+                letter_key(f).map(|key| key_press(key, Mods::default(), None)),
+            ),
         },
         ESC => Step::Done(1, Some(key_press(Key::Escape, Mods::default(), None))),
         _ => match parse_one(&b[1..]) {
@@ -456,8 +448,12 @@ fn csi_input(prefix: Option<u8>, p: &Params<'_>, intermediates: &[u8], fin: u8) 
             Some(key_press(Key::Tab, mods, None))
         }
         (None, [], b'u') => kitty_key(p),
-        (None, [], b'~') => {
-            let key = tilde_key(p.or(0, 0))?;
+        (None, [], _) => {
+            let key = if fin == b'~' {
+                tilde_key(p.or(0, 0))
+            } else {
+                letter_key(fin)
+            }?;
             let (mods, state) = mods_and_state(p);
             Some(Input::Key(KeyEvent {
                 key,
@@ -465,10 +461,6 @@ fn csi_input(prefix: Option<u8>, p: &Params<'_>, intermediates: &[u8], fin: u8) 
                 state,
                 text: None,
             }))
-        }
-        (None, [], _) => {
-            let (mods, state) = mods_and_state(p);
-            letter_key(fin, mods, state)
         }
         _ => None,
     }
@@ -546,8 +538,8 @@ fn mods_and_state(p: &Params<'_>) -> (Mods, KeyState) {
     (mods, state)
 }
 
-const fn letter_key(fin: u8, mods: Mods, state: KeyState) -> Option<Input> {
-    let key = match fin {
+const fn letter_key(fin: u8) -> Option<Key> {
+    Some(match fin {
         b'A' => Key::Up,
         b'B' => Key::Down,
         b'C' => Key::Right,
@@ -559,13 +551,7 @@ const fn letter_key(fin: u8, mods: Mods, state: KeyState) -> Option<Input> {
         b'R' => Key::F(3),
         b'S' => Key::F(4),
         _ => return None,
-    };
-    Some(Input::Key(KeyEvent {
-        key,
-        mods,
-        state,
-        text: None,
-    }))
+    })
 }
 
 const fn tilde_key(code: u32) -> Option<Key> {
@@ -657,31 +643,28 @@ mod tests {
 
     fn parse(bytes: &[u8]) -> Vec<Input> {
         let mut parser = Parser::default();
-        parser.push(bytes);
-        let mut out = Vec::new();
-        parser.parse(false, &mut out);
-        out
-    }
-
-    fn key(input: &Input) -> &KeyEvent {
-        match input {
-            Input::Key(k) => k,
-            other => panic!("expected key, got {other:?}"),
+        let mut split = Vec::new();
+        for byte in bytes.chunks(1) {
+            parser.push(byte, &mut split);
         }
+        let mut out = Vec::new();
+        Parser::default().push(bytes, &mut out);
+        assert_eq!(split, out, "events are independent of read boundaries");
+        out
     }
 
     #[test]
     fn keys() {
         use KeyState::{Press, Release, Repeat};
         let kitty = "\x1b[97;2;65u\x1b[97;2:3u\x1b[99;5u\x1b[27u\x1b[57441;2u";
-        let functional = "\x1b[A\x1b[1;5:2C\x1b[3~\x1b[15;1:3~\x1b[13~";
+        let functional = "\x1b[A\x1b[1;5:2C\x1b[3~\x1b[15;1:3~\x1b[13~\x1bOP";
         let legacy = "x\rÅ\x03\x1bb";
         let out = parse(format!("{kitty}{functional}{legacy}").as_bytes());
         let keys: Vec<_> = out
             .iter()
-            .map(|i| {
-                let k = key(i);
-                (k.key, k.mods, k.state, k.text.as_deref())
+            .map(|i| match i {
+                Input::Key(k) => (k.key, k.mods, k.state, k.text.as_deref()),
+                other => panic!("expected key, got {other:?}"),
             })
             .collect();
         assert_eq!(
@@ -697,6 +680,7 @@ mod tests {
                 (Key::Delete, NONE, Press, None),
                 (Key::F(5), NONE, Release, None),
                 (Key::F(3), NONE, Press, None),
+                (Key::F(1), NONE, Press, None),
                 (Key::Char('x'), NONE, Press, Some("x")),
                 (Key::Enter, NONE, Press, None),
                 (Key::Char('å'), SHIFT, Press, Some("Å")),
@@ -762,37 +746,13 @@ mod tests {
     }
 
     #[test]
-    fn split_input_waits_for_rest() {
+    fn lone_escape_waits_for_timeout() {
         let mut parser = Parser::default();
         let mut out = Vec::new();
-        for chunk in [
-            &b"\x1b[<0;1"[..],
-            b"0;2",
-            b"0M\x1b_Gi=1;O",
-            b"K\x1b",
-            b"\\\xc3",
-            b"\xa5\x1b",
-        ] {
-            parser.push(chunk);
-            parser.parse(false, &mut out);
-        }
-        assert!(
-            matches!(
-                &out[..],
-                [
-                    Input::Mouse(RawMouse { x: 10, y: 20, .. }),
-                    Input::Graphics { id: 1, .. },
-                    Input::Key(KeyEvent {
-                        key: Key::Char('å'),
-                        ..
-                    }),
-                ]
-            ),
-            "mouse, graphics reply and å: {out:?}"
-        );
-        assert!(parser.has_pending(), "a lone escape waits for more");
-        parser.parse(true, &mut out);
-        assert!(!parser.has_pending(), "flushing consumes it");
-        assert_eq!(out.last().map(|i| key(i).key), Some(Key::Escape));
+        parser.push(&[ESC], &mut out);
+        assert!(out.is_empty(), "escape may start a sequence");
+        parser.flush_escape(&mut out);
+        assert_eq!(out, [key_press(Key::Escape, NONE, None)]);
+        assert!(!parser.has_pending(), "flushing consumes the escape");
     }
 }
