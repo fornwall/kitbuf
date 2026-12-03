@@ -18,6 +18,14 @@ struct Style {
 }
 
 impl Style {
+    const fn colors(fg: u32, bg: u32, attrs: u8) -> Self {
+        Self {
+            fg: Some(fg),
+            bg: Some(bg),
+            attrs,
+        }
+    }
+
     fn sgr(self, out: &mut Vec<u8>) {
         out.extend_from_slice(b"\x1b[0");
         for (bit, code) in [
@@ -174,19 +182,29 @@ impl Overlay {
 
     /// Draws text starting at a cell, clipped to the screen. Each char takes one cell.
     pub(crate) fn put(&mut self, col: i32, row: i32, text: &Text) {
-        let row = match u16::try_from(row) {
-            Ok(row) if row < self.rows => usize::from(row),
-            _ => return,
+        self.put_str(col, row, &text.text, text.style);
+    }
+
+    fn put_str(&mut self, col: i32, row: i32, text: &str, style: Style) {
+        let Some(cells) = self.row(row).get_mut(col.max(0) as usize..) else {
+            return;
         };
-        let start = row * usize::from(self.cols);
-        for (i, ch) in (col..i32::from(self.cols)).zip(text.text.chars()) {
-            if let Ok(i) = usize::try_from(i) {
-                self.cur[start + i] = Cell {
-                    ch: if ch.is_control() { ' ' } else { ch },
-                    style: text.style,
-                };
-            }
+        let skip = col.min(0).unsigned_abs() as usize;
+        for (cell, ch) in cells.iter_mut().zip(text.chars().skip(skip)) {
+            *cell = Cell {
+                ch: if ch.is_control() { ' ' } else { ch },
+                style,
+            };
         }
+    }
+
+    fn row(&mut self, row: i32) -> &mut [Cell] {
+        if !(0..i32::from(self.rows)).contains(&row) {
+            return &mut [];
+        }
+        let cols = usize::from(self.cols);
+        let start = row as usize * cols;
+        &mut self.cur[start..start + cols]
     }
 
     /// Appends the escape sequences turning last frame's text into this frame's, then clears.
@@ -226,16 +244,15 @@ const BUTTON_BG: u32 = 0x2f_334d;
 /// A modal OK / Cancel dialog drawn with text.
 #[derive(Debug)]
 pub(crate) struct Dialog {
-    lines: Vec<Text>,
+    message: Box<str>,
     width: i32,
+    height: i32,
     ok_focused: bool,
 }
 
 struct DialogLayout {
     col: i32,
     row: i32,
-    width: i32,
-    height: i32,
     /// Row of the buttons, with `ok` and `cancel` their columns.
     buttons: i32,
     ok: i32,
@@ -247,33 +264,29 @@ const CANCEL: &str = " Cancel ";
 
 impl Dialog {
     pub(crate) fn new(message: &str) -> Self {
-        let lines: Vec<_> = message
-            .lines()
-            .map(|line| Text::new(line).fg(DIALOG_FG).bg(DIALOG_BG))
-            .collect();
-        let text_width = lines
-            .iter()
-            .map(|line| line.text.chars().count())
-            .max()
-            .unwrap_or(0);
+        let mut width = OK.len() + CANCEL.len() + 2;
+        let mut height = 6;
+        for line in message.lines() {
+            width = width.max(line.chars().count());
+            height += 1;
+        }
         Self {
-            lines,
-            width: text_width.max(OK.len() + CANCEL.len() + 2) as i32 + 6,
+            message: message.into(),
+            width: width as i32 + 6,
+            height,
             ok_focused: true,
         }
     }
 
     fn layout(&self, cols: u16, rows: u16) -> DialogLayout {
         let width = self.width;
-        let height = self.lines.len() as i32 + 6;
+        let height = self.height;
         let col = (i32::from(cols) - width) / 2;
         let row = (i32::from(rows) - height) / 2;
         let cancel = col + width - 3 - CANCEL.len() as i32;
         DialogLayout {
             col,
             row,
-            width,
-            height,
             buttons: row + height - 3,
             ok: cancel - 2 - OK.len() as i32,
             cancel,
@@ -282,30 +295,43 @@ impl Dialog {
 
     pub(crate) fn draw(&self, overlay: &mut Overlay) {
         let l = self.layout(overlay.cols, overlay.rows);
-        let inner = (l.width - 2) as usize;
-        let border = |s: String| Text::new(s).fg(DIALOG_BORDER).bg(DIALOG_BG);
-        overlay.put(l.col, l.row, &border(format!("╭{}╮", "─".repeat(inner))));
-        let side = border(format!("│{}│", " ".repeat(inner)));
-        for r in 1..l.height - 1 {
-            overlay.put(l.col, l.row + r, &side);
-        }
-        overlay.put(
-            l.col,
-            l.row + l.height - 1,
-            &border(format!("╰{}╯", "─".repeat(inner))),
-        );
-        for (i, line) in self.lines.iter().enumerate() {
-            overlay.put(l.col + 3, l.row + 2 + i as i32, line);
-        }
-        let button = |label: &str, focused: bool| {
-            if focused {
-                Text::new(label).fg(DIALOG_BG).bg(DIALOG_BORDER).bold()
+        let cols = i32::from(overlay.cols);
+        let right = l.col + self.width - 1;
+        let bottom = l.row + self.height - 1;
+        let border = Style::colors(DIALOG_BORDER, DIALOG_BG, 0);
+        for y in l.row.max(0)..=bottom.min(i32::from(overlay.rows) - 1) {
+            let (left_ch, fill, right_ch) = if y == l.row {
+                ('╭', '─', '╮')
+            } else if y == bottom {
+                ('╰', '─', '╯')
             } else {
-                Text::new(label).fg(DIALOG_FG).bg(BUTTON_BG)
+                ('│', ' ', '│')
+            };
+            let visible =
+                &mut overlay.row(y)[l.col.max(0) as usize..(right + 1).min(cols) as usize];
+            visible.fill(Cell {
+                ch: fill,
+                style: border,
+            });
+            if l.col >= 0 {
+                visible[0].ch = left_ch;
             }
-        };
-        overlay.put(l.ok, l.buttons, &button(OK, self.ok_focused));
-        overlay.put(l.cancel, l.buttons, &button(CANCEL, !self.ok_focused));
+            if right < cols {
+                visible[visible.len() - 1].ch = right_ch;
+            }
+        }
+        let text = Style::colors(DIALOG_FG, DIALOG_BG, 0);
+        for (i, line) in self.message.lines().enumerate() {
+            overlay.put_str(l.col + 3, l.row + 2 + i as i32, line, text);
+        }
+        let focused = Style::colors(DIALOG_BG, DIALOG_BORDER, BOLD);
+        let normal = Style::colors(DIALOG_FG, BUTTON_BG, 0);
+        for (col, label, focus) in [
+            (l.ok, OK, self.ok_focused),
+            (l.cancel, CANCEL, !self.ok_focused),
+        ] {
+            overlay.put_str(col, l.buttons, label, if focus { focused } else { normal });
+        }
     }
 
     /// Handles a key, returning the choice if the dialog is done.
@@ -366,6 +392,29 @@ mod tests {
             overlay.flush(),
             b"\x1b[2;4H\x1b[0m \x1b[0m",
             "erase the removed cell"
+        );
+    }
+
+    #[test]
+    fn dialog_cells_clip_to_the_screen() {
+        let mut overlay = Overlay::default();
+        let dialog = Dialog::new("One\r\nTwo");
+        overlay.reset(24, 8);
+        dialog.draw(&mut overlay);
+        let line = |cells: &[Cell]| cells.iter().map(|cell| cell.ch).collect::<String>();
+        assert_eq!(line(overlay.row(0)), "╭──────────────────────╮");
+        assert_eq!(line(overlay.row(3)), "│  Two                 │");
+        assert_eq!(line(overlay.row(7)), "╰──────────────────────╯");
+        assert_eq!(overlay.row(5)[3].style.attrs, BOLD, "OK has focus");
+
+        overlay.reset(4, 2);
+        dialog.draw(&mut overlay);
+        assert!(
+            overlay
+                .cur
+                .iter()
+                .all(|cell| cell.ch == ' ' && cell.style.bg == Some(DIALOG_BG)),
+            "only the interior is visible"
         );
     }
 
