@@ -156,15 +156,14 @@ class PackageTests(unittest.TestCase):
             signal.signal(signal.SIGHUP, signal.SIG_IGN)
             with kitbuf.Window(continuous=False) as window:
                 assert isinstance(window.next_event(), kitbuf.Event.Redraw)
-                assert not window.closed
                 os.close(master)
                 try:
                     window.next_event()
-                except OSError:
-                    print("raised", window.closed)
+                except OSError as error:
+                    print(error)
                 print(window.next_event())
         """)
-        self.assertEqual(run_child(self, probe), "raised True\nNone\n")
+        self.assertEqual(run_child(self, probe), "unexpected end of file\nNone\n")
 
 
 class WindowTests(unittest.TestCase):
@@ -246,7 +245,6 @@ class WindowTests(unittest.TestCase):
 
     def test_resize_and_event_iteration(self):
         with kitbuf.Window(scale=1, max_fps=0, continuous=False) as window:
-            self.assertFalse(window.closed)
             self.assertIsInstance(next(window), kitbuf.Event.Redraw)
             window.set_scale(2)
             event = next(window)
@@ -256,8 +254,6 @@ class WindowTests(unittest.TestCase):
             self.assertIsInstance(next(window), kitbuf.Event.Redraw)
             window.present(bytes(8))
             self.assertEqual(list(window), [])
-            # The snapshot is written after one frame, which closes the window.
-            self.assertTrue(window.closed)
 
     def test_close_after_exception(self):
         with self.assertRaisesRegex(RuntimeError, "test"), kitbuf.Window() as window:

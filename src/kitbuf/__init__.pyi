@@ -220,12 +220,6 @@ class Window:
 
         Raises `OSError` if the terminal fails, which also closes the window.
         """
-    @property
-    def closed(self) -> bool:
-        """Whether the window has closed, by `close()`, Ctrl+C or a terminal failure.
-
-        The terminal is restored when the `with` block ends or on `close()`.
-        """
     def size(self) -> tuple[int, int]:
         """Return the canvas width and height in pixels."""
     def cells(self) -> tuple[int, int]:

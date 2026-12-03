@@ -106,12 +106,6 @@ impl Window {
         Ok(wait(py, || window.try_next_event())??.map(Into::into))
     }
 
-    /// Whether the window has closed, by close(), Ctrl+C or a terminal failure.
-    #[getter]
-    fn closed(&self) -> bool {
-        self.inner.as_ref().is_none_or(|window| !window.is_open())
-    }
-
     /// Canvas size (width, height) in pixels.
     fn size(&self) -> PyResult<(usize, usize)> {
         Ok(self.inner()?.size())
