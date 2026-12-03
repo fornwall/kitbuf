@@ -172,8 +172,7 @@ class WaveDemo:
         for line, values in zip(self.lines, (fundamental, harmonic, fundamental + harmonic)):
             line.set_ydata(values)
         self.canvas.draw()
-        # Read each RGBA pixel as 0xRRGGBBAA, then drop alpha for kitbuf.
-        return np.frombuffer(self.canvas.buffer_rgba(), dtype=">u4") >> 8
+        return self.canvas.buffer_rgba()
 
 
 def main():
@@ -212,7 +211,7 @@ def main():
                         f"{status}   Space: play/pause   R: reset   Q: quit",
                         fg=0xAABBD0,
                     )
-                    window.present(demo.draw(*window.size))
+                    window.present(demo.draw(*window.size), order="rgba")
                     continue
                 case _:
                     continue
@@ -247,6 +246,9 @@ if __name__ == "__main__":
   RGB24 and Skia's opaque BGRA8888 surfaces can share this buffer. Flush a
   Cairo surface before presenting it and wait for `present` to return before
   another thread writes to the buffer.
+- For the bytes red, green, blue, alpha, as in Matplotlib's `buffer_rgba()`
+  and NumPy arrays of Pillow or imageio images, call
+  `window.present(pixels, order="rgba")`. Alpha is ignored.
 - Set `window.continuous = False` to draw on demand. Call
   `window.request_redraw()` when the next frame is ready to draw.
 - Use `window.is_key_down(key)` and `window.mouse_pos` to poll input state.

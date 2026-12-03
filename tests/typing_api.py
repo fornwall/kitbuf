@@ -3,7 +3,16 @@
 from array import array
 from typing import Literal, assert_never, assert_type
 
-from kitbuf import Button, Event, KeyState, MouseKind, Window, WindowEvent, rgb
+from kitbuf import (
+    Button,
+    Event,
+    KeyState,
+    MouseKind,
+    PixelOrder,
+    Window,
+    WindowEvent,
+    rgb,
+)
 
 
 def draw() -> None:
@@ -63,10 +72,16 @@ def properties(window: Window) -> None:
     window.show_fps = not window.show_fps
 
 
+def present_image(window: Window, image: bytes, order: PixelOrder = "rgba") -> None:
+    window.present(image, order=order)
+
+
 def invalid_calls(window: Window, key: Event.Key) -> None:
     # Each ignore must suppress an error in both checkers.
     # pyrefly: ignore[bad-argument-type]
     window.present([1, 2, 3])  # ty: ignore[invalid-argument-type]
+    # pyrefly: ignore[bad-argument-type]
+    window.present(b"", order="argb")  # ty: ignore[invalid-argument-type]
     # pyrefly: ignore[bad-argument-type]
     window.scale = "two"  # ty: ignore[invalid-assignment]
     # pyrefly: ignore[read-only]

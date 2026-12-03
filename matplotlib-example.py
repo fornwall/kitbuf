@@ -135,8 +135,7 @@ class WaveDemo:
         for line, values in zip(self.lines, (fundamental, harmonic, fundamental + harmonic)):
             line.set_ydata(values)
         self.canvas.draw()
-        # Read each RGBA pixel as 0xRRGGBBAA, then drop alpha for kitbuf.
-        return np.frombuffer(self.canvas.buffer_rgba(), dtype=">u4") >> 8
+        return self.canvas.buffer_rgba()
 
 
 def main():
@@ -175,7 +174,7 @@ def main():
                         f"{status}   Space: play/pause   R: reset   Q: quit",
                         fg=0xAABBD0,
                     )
-                    window.present(demo.draw(*window.size))
+                    window.present(demo.draw(*window.size), order="rgba")
                     continue
                 case _:
                     continue

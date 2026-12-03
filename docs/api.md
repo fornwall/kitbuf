@@ -2,6 +2,8 @@
 
 ::: kitbuf.Window
 
+::: kitbuf.PixelOrder
+
 ::: kitbuf.rgb
 
 ::: kitbuf.Event

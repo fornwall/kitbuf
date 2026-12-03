@@ -227,6 +227,20 @@ class WindowTests(unittest.TestCase):
                 self.assertIn(b"\x00\x00\x00\x03PLTE\x12\x34\x56", data)
                 self.snapshot.unlink()
 
+    def test_present_rgba(self):
+        raw = bytes([0x12, 0x34, 0x56, 0xFF]) * 8
+        samples = {
+            "bytes": raw,
+            "3D bytes": memoryview(raw).cast("B", (2, 4, 4)),
+            "uint32": memoryview(raw).cast("I", (2, 4)),
+        }
+        for label, pixels in samples.items():
+            with self.subTest(label=label), kitbuf.Window(scale=1, max_fps=None) as window:
+                window.next_event()
+                window.present(pixels, order="rgba")
+                self.assertIn(b"\x00\x00\x00\x03PLTE\x12\x34\x56", self.snapshot.read_bytes())
+                self.snapshot.unlink()
+
     def test_rejects_invalid_buffers_then_presents(self):
         with kitbuf.Window(scale=1, max_fps=None) as window:
             window.next_event()
@@ -242,6 +256,8 @@ class WindowTests(unittest.TestCase):
                 window.present((ctypes.c_uint32.__ctype_be__ * 8)())
             with self.assertRaises(ValueError):
                 window.present(memoryview(bytes(32)).cast("I", (4, 2)))
+            with self.assertRaisesRegex(ValueError, "^order must be either 'bgra' or 'rgba'$"):
+                window.present(bytes(32), order="argb")
             window.present(bytes(32))
         self.assertTrue(self.snapshot.is_file())
 

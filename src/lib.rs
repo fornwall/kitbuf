@@ -253,11 +253,27 @@ impl Window {
         Ok(())
     }
 
-    /// Present C-contiguous native-endian RGB pixels (four bytes per pixel).
-    fn present(&mut self, pixels: &Bound<'_, PyAny>) -> PyResult<()> {
+    /// Present C-contiguous pixels of four bytes each, in "bgra" (native-endian
+    /// 0x00RRGGBB) or "rgba" byte order.
+    #[pyo3(signature = (pixels, *, order="bgra"))]
+    fn present(&mut self, pixels: &Bound<'_, PyAny>, order: &str) -> PyResult<()> {
+        let rgba = match order {
+            "bgra" => false,
+            "rgba" => true,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "order must be either 'bgra' or 'rgba'",
+                ));
+            }
+        };
         let window = self.inner_mut()?;
         pixels::copy(pixels, window)?;
-        wait(pixels.py(), || window.try_present())??;
+        let py = pixels.py();
+        if rgba {
+            // Once, before a wait that signals may interrupt and resume.
+            py.detach(|| pixels::rgba_to_native(window.pixels()));
+        }
+        wait(py, || window.try_present())??;
         Ok(())
     }
 }

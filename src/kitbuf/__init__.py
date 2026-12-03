@@ -8,6 +8,7 @@ __all__ = [
     "KeyState",
     "Mods",
     "MouseKind",
+    "PixelOrder",
     "UnsupportedTerminalError",
     "Window",
     "WindowEvent",
@@ -23,6 +24,7 @@ __all__ = [
 type KeyState = __import__("typing").Literal["press", "repeat", "release"]
 type MouseKind = __import__("typing").Literal["press", "release", "move", "scroll"]
 type Button = __import__("typing").Literal["left", "middle", "right", "back", "forward"]
+type PixelOrder = __import__("typing").Literal["bgra", "rgba"]
 type WindowEvent = (
     Event.Redraw | Event.Resize | Event.Key | Event.Mouse | Event.Focus | Event.Dialog
 )

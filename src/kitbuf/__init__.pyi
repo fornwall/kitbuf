@@ -10,6 +10,7 @@ __all__ = [
     "KeyState",
     "Mods",
     "MouseKind",
+    "PixelOrder",
     "UnsupportedTerminalError",
     "Window",
     "WindowEvent",
@@ -24,6 +25,9 @@ type MouseKind = Literal["press", "release", "move", "scroll"]
 
 type Button = Literal["left", "middle", "right", "back", "forward"]
 """The values of `Event.Mouse.button`, apart from None."""
+
+type PixelOrder = Literal["bgra", "rgba"]
+"""The byte orders of the pixels that `Window.present` accepts."""
 
 class UnsupportedTerminalError(OSError):
     """The terminal lacks a capability required to open a kitbuf window."""
@@ -235,18 +239,26 @@ class Window:
     @property
     def cells(self) -> tuple[int, int]:
         """The terminal width and height in text cells."""
-    def present(self, pixels: Buffer) -> None:
+    def present(self, pixels: Buffer, *, order: PixelOrder = "bgra") -> None:
         """Show a full frame from a C-contiguous buffer, in row order from the top left.
 
-        Pass native-endian uint32 pixels (0x00RRGGBB) shaped `(height, width)`
-        or `(width * height,)`. Byte buffers can be flat or shaped
-        `(height, width * 4)` or `(height, width, 4)`. On little-endian
-        platforms each pixel consists of blue, green, red and one unused byte.
-        Wait for this call to return before another thread writes to the buffer.
+        Pass native-endian uint32 pixels shaped `(height, width)` or
+        `(width * height,)`. Byte buffers can be flat or shaped
+        `(height, width * 4)` or `(height, width, 4)`. Wait for this call to
+        return before another thread writes to the buffer.
+
+        `order` tells how each pixel's four bytes hold its color:
+
+        - `"bgra"` (the default): native-endian 0x00RRGGBB words, as `rgb`
+          makes them. On supported platforms these are the bytes blue, green,
+          red and unused, as in Pycairo's RGB24 and Skia's BGRA8888 surfaces.
+        - `"rgba"`: the bytes red, green, blue and alpha, as in Matplotlib's
+          `buffer_rgba()` and NumPy arrays of Pillow or imageio images. Alpha
+          is ignored. Converting the pixels costs a pass over the frame.
 
         Raises `TypeError` for other element types or byte orders, `BufferError`
         for a buffer that is not C-contiguous, and `ValueError` when the shape
-        or size does not match the canvas.
+        or size does not match the canvas or `order` is unknown.
         """
     def text(
         self,
