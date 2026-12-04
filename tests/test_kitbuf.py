@@ -201,8 +201,12 @@ class PackageTests(unittest.TestCase):
                 except OSError as error:
                     print(error)
                 print(next(window, None))
+                try:
+                    window.request_redraw()
+                except ValueError as error:
+                    print(error)
         """)
-        self.assertEqual(run_child(self, probe), "unexpected end of file\nNone\n")
+        self.assertEqual(run_child(self, probe), "unexpected end of file\nNone\nwindow is closed\n")
 
     def test_waker(self):
         # Another thread or a signal handler ends an idle window's wait for
@@ -479,8 +483,10 @@ class WindowTests(unittest.TestCase):
                 self.assertEqual((window.size, window.scale), ((2, 1), 2))
                 self.assertIsInstance(next(window), kitbuf.Event.Redraw)
                 window.present(bytes(8))
-                # The terminal presses ctrl+c after the frame.
+                # The terminal presses ctrl+c after the frame, which closes the window.
                 self.assertEqual(list(window), [])
+                with self.assertRaisesRegex(ValueError, "window is closed"):
+                    window.present(bytes(8))
 
         fake_terminal.run(check, frames=1)
 

@@ -141,7 +141,13 @@ impl Window {
         let Some(window) = self.inner.as_mut() else {
             return Ok(None);
         };
-        Ok(wait(py, || window.try_next_event())??.map(Into::into))
+        let result = wait(py, || window.try_next_event())?;
+        // Ctrl+c and terminal failures close the native window: restore the
+        // terminal now, and let later calls raise as on a closed window.
+        if !matches!(result, Ok(Some(_))) {
+            self.close(py);
+        }
+        Ok(result?.map(Into::into))
     }
 
     /// Return a `Waker` with which other threads can end the window's wait for events.
@@ -307,8 +313,11 @@ impl Window {
             // Once, before a wait that signals may interrupt and resume.
             py.detach(|| pixels::rgba_to_native(window.pixels()));
         }
-        wait(py, || window.try_present())??;
-        Ok(())
+        let result = wait(py, || window.try_present())?;
+        if result.is_err() {
+            self.close(py);
+        }
+        Ok(result?)
     }
 }
 
