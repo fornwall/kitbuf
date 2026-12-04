@@ -3,16 +3,16 @@
 [![Crates.io](https://img.shields.io/crates/v/kitbuf.svg)](https://crates.io/crates/kitbuf)
 [![Documentation](https://docs.rs/kitbuf/badge.svg)](https://docs.rs/kitbuf)
 
-Rust library exposing full-screen pixel canvas in the terminal, drawn using the
+A full-screen pixel canvas in the terminal, drawn with the
 [kitty graphics protocol].
 
 The canvas has a pixel size, a framebuffer, keyboard and mouse input with pixel
 positions, text drawn on top and an OK / Cancel dialog. It uses only the
 terminal's input and output streams, so it works over ssh.
 
-Unix only. Requires terminals that support kitty graphics animation and the
-kitty keyboard protocol, such as recent Ghostty, Rex and kitty versions. Fails
-with error message on other terminals.
+Unix only. Requires a terminal that supports kitty graphics animation and the
+kitty keyboard protocol, such as Ghostty 1.4+, kitty 0.49+ or Rex. Opening a
+window fails on other terminals.
 
 A [Python package](https://pypi.org/project/kitbuf/) provides the same functionality
 to Python.
