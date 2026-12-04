@@ -455,6 +455,8 @@ const fn letter_key(fin: u8) -> Option<Key> {
     })
 }
 
+/// Maps the number of a `CSI number ~` key, which the kitty keyboard
+/// protocol uses up to F12, to a key. Higher function keys use `CSI u`.
 const fn tilde_key(code: u32) -> Option<Key> {
     Some(match code {
         2 => Key::Insert,
@@ -465,9 +467,7 @@ const fn tilde_key(code: u32) -> Option<Key> {
         8 => Key::End,
         11..=15 => Key::F((code - 10) as u8),
         17..=21 => Key::F((code - 11) as u8),
-        23..=26 => Key::F((code - 12) as u8),
-        28 | 29 => Key::F((code - 13) as u8),
-        31..=34 => Key::F((code - 14) as u8),
+        23 | 24 => Key::F((code - 12) as u8),
         _ => return None,
     })
 }
