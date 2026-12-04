@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::input::{Event, Input, Key, KeyEvent, KeyState, MouseEvent, Parser, RawMouse};
+use crate::input::{Event, Input, Key, KeyState, MouseEvent, Parser, RawMouse};
 use crate::kitty::{self, Layout, Renderer};
 use crate::overlay::{Dialog, Overlay, Text};
 use crate::sys::{self, TermSize, Tty, Wake};
@@ -486,12 +486,12 @@ impl Window {
             Input::Key(key) => {
                 if key.state == KeyState::Release {
                     self.keys.retain(|&k| k != key.key);
-                } else if !self.keys.contains(&key.key) {
-                    self.keys.push(key.key);
-                }
-                if is_quit(&key) {
+                } else if key.mods.ctrl && key.key == Key::Char('c') {
+                    // Ctrl+c closes the window.
                     self.open = false;
                     return;
+                } else if !self.keys.contains(&key.key) {
+                    self.keys.push(key.key);
                 }
                 Event::Key(key)
             }
@@ -591,11 +591,6 @@ fn retry<T>(mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
             result => return result,
         }
     }
-}
-
-/// Whether a key event is ctrl+c, which closes the window.
-fn is_quit(key: &KeyEvent) -> bool {
-    key.state != KeyState::Release && key.mods.ctrl && key.key == Key::Char('c')
 }
 
 impl Drop for Window {
@@ -762,7 +757,7 @@ impl Term {
                     "the terminal did not answer queries",
                 ));
             }
-            self.read_until(deadline)?;
+            retry(|| self.read(deadline.saturating_duration_since(Instant::now()), None))?;
             while let Some(input) = self.pending.pop_front() {
                 if matches!(input, Input::DeviceAttributes) {
                     return Ok(());
@@ -782,13 +777,6 @@ impl Term {
             self.parser.push(&buf[..n], &mut self.pending);
         }
         Ok(woken)
-    }
-
-    /// Reads and parses input, waiting until `deadline` for some to arrive,
-    /// also across signals.
-    fn read_until(&mut self, deadline: Instant) -> io::Result<()> {
-        retry(|| self.read(deadline.saturating_duration_since(Instant::now()), None))?;
-        Ok(())
     }
 
     /// Whether another frame may be sent: fewer than [`MAX_IN_FLIGHT`] are
