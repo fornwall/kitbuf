@@ -102,6 +102,9 @@ pub struct Window {
     events: VecDeque<Event>,
     /// Keys held down, in a list as there are only ever a few.
     keys: Vec<Key>,
+    /// Whether the terminal has taken the keyboard flags. Keys typed before
+    /// come in the legacy encoding, which reports no releases.
+    kitty_keys: bool,
     mouse: Option<(f32, f32)>,
     /// Whether a frame was asked for, by the program or for a change kitbuf made.
     redraw: bool,
@@ -142,9 +145,6 @@ struct Term {
     parser: Parser,
     pending: VecDeque<Input>,
     pixel_mouse: bool,
-    /// Whether the terminal has taken the keyboard flags. Keys typed before
-    /// come in the legacy encoding, which reports no releases.
-    kitty_keys: bool,
     next_size_poll: Option<Instant>,
     /// Frames sent but not yet acknowledged by the terminal.
     in_flight: usize,
@@ -223,6 +223,7 @@ impl Window {
             dialog: None,
             events: VecDeque::new(),
             keys: Vec::new(),
+            kitty_keys: false,
             mouse: None,
             redraw: true,
             frame_interval: Duration::from_secs(1)
@@ -482,7 +483,7 @@ impl Window {
 
     fn handle(&mut self, input: Input) {
         let event = match input {
-            Input::Key(_) if !self.term.kitty_keys => return,
+            Input::Key(_) if !self.kitty_keys => return,
             Input::Key(key) => {
                 if key.state == KeyState::Release {
                     self.keys.retain(|&k| k != key.key);
@@ -509,7 +510,7 @@ impl Window {
             }
             Input::Resize(size) => return self.resize(size),
             Input::KeyboardFlags => {
-                self.term.kitty_keys = true;
+                self.kitty_keys = true;
                 return;
             }
             _ => return,
@@ -644,7 +645,6 @@ impl Term {
             parser: Parser::default(),
             pending: VecDeque::new(),
             pixel_mouse: false,
-            kitty_keys: false,
             next_size_poll: None,
             in_flight: 0,
             frame_id: 0,
@@ -730,7 +730,7 @@ impl Term {
             }
             Input::CellSize { width, height } => probe.cell = (width, height),
             Input::Version(version) => probe.version = Some(version),
-            // Keys typed now are in the legacy encoding: see `kitty_keys`.
+            // Keys typed now are in the legacy encoding: see `Window::kitty_keys`.
             _ => {}
         })?;
         Ok(probe)
