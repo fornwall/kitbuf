@@ -208,7 +208,7 @@ impl Window {
     /// The latest pointer position in canvas pixels, or None before the first mouse event.
     #[getter]
     fn mouse_pos(&self) -> PyResult<Option<(f32, f32)>> {
-        Ok(self.inner()?.mouse_pos())
+        Ok(self.inner()?.mouse_position())
     }
 
     /// Return whether a key is held. Pass a name from `Event.KeyDown.key`.

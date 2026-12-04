@@ -356,7 +356,7 @@ impl Window {
 
     /// The last known mouse position on the canvas, in canvas pixels.
     #[must_use]
-    pub const fn mouse_pos(&self) -> Option<(f32, f32)> {
+    pub const fn mouse_position(&self) -> Option<(f32, f32)> {
         self.mouse
     }
 

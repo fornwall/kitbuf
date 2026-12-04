@@ -469,7 +469,7 @@ fn main() -> std::io::Result<()> {
                 lag -= steps as f32 * STEP;
                 for _ in 0..steps {
                     // Holding the button down sends a stream of rockets to the pointer.
-                    if held && let Some((x, y)) = window.mouse_pos() {
+                    if held && let Some((x, y)) = window.mouse_position() {
                         stream -= STEP;
                         if stream <= 0.0 {
                             show.fire(x, y);

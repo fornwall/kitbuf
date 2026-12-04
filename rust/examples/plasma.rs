@@ -46,7 +46,7 @@ fn main() -> std::io::Result<()> {
 fn draw(window: &mut Window, palette: &[u32], t: f32) {
     let (width, height) = window.size();
     let (mx, my) = window
-        .mouse_pos()
+        .mouse_position()
         .unwrap_or((width as f32 * 0.5, height as f32 * 0.5));
     let k = 9.0 / width.min(height) as f32;
     for (y, row) in window.pixels().chunks_exact_mut(width).enumerate() {
