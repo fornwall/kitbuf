@@ -653,23 +653,24 @@ impl Term {
             writer: None,
         };
         let probe = term.probe()?;
-        for (supported, message) in probe.graphics.into_iter().zip([
-            "terminal does not support the kitty graphics protocol",
-            "terminal does not support kitty graphics animation",
-        ]) {
-            if !supported {
-                return Err(io::Error::new(io::ErrorKind::Unsupported, message));
-            }
-        }
-        if let Some(version) = probe.version.as_deref().and_then(kitty_before_0_49) {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!("kitty 0.49 or later required (found {version})"),
+        let unsupported = |message: &str| io::Error::new(io::ErrorKind::Unsupported, message);
+        let [graphics, animation] = probe.graphics;
+        if !graphics {
+            return Err(unsupported(
+                "terminal does not support the kitty graphics protocol",
             ));
         }
+        if !animation {
+            return Err(unsupported(
+                "terminal does not support kitty graphics animation",
+            ));
+        }
+        if let Some(version) = probe.version.as_deref().and_then(kitty_before_0_49) {
+            let message = format!("kitty 0.49 or later required (found {version})");
+            return Err(unsupported(&message));
+        }
         if !probe.keyboard {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
+            return Err(unsupported(
                 "terminal does not support the kitty keyboard protocol",
             ));
         }
@@ -678,12 +679,8 @@ impl Term {
             term.next_size_poll = Some(Instant::now() + SIZE_POLL);
         }
 
-        let size = term.tty.size()?.grid(probe.cell).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::Unsupported,
-                "terminal did not report its pixel size",
-            )
-        })?;
+        let size = term.tty.size()?.grid(probe.cell);
+        let size = size.ok_or_else(|| unsupported("terminal did not report its pixel size"))?;
 
         let [_, r, g, b] = background.to_be_bytes();
         let pixel_mouse = if term.pixel_mouse { "\x1b[?1016h" } else { "" };
