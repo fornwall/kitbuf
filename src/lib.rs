@@ -223,9 +223,9 @@ impl Window {
 
     /// Overlay styled text for the next frame, starting at a zero-based cell.
     ///
-    /// Draw the text before each `present` that should show it. The terminal
-    /// clips the text at the grid edges. Colors are 0x00RRGGBB values from
-    /// 0x000000 to 0xFFFFFF.
+    /// Draw the text before each `present` that should show it. Each character
+    /// takes one cell, and the text is clipped at the grid edges. Colors are
+    /// 0x00RRGGBB values from 0x000000 to 0xFFFFFF.
     #[pyo3(signature = (col, row, text, *, fg=None, bg=None, bold=false, dim=false, italic=false, underline=false, reverse=false))]
     #[expect(
         clippy::too_many_arguments,

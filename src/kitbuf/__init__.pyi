@@ -363,9 +363,9 @@ class Window:
     ) -> None:
         """Overlay styled text for the next frame, starting at a zero-based cell.
 
-        Draw the text before each `present` that should show it. The terminal
-        clips the text at the grid edges. Colors are 0x00RRGGBB values from
-        0x000000 to 0xFFFFFF.
+        Draw the text before each `present` that should show it. Each character
+        takes one cell, and the text is clipped at the grid edges. Colors are
+        0x00RRGGBB values from 0x000000 to 0xFFFFFF.
         """
     def dialog(self, message: str) -> None:
         """Show an OK / Cancel dialog. It consumes key and mouse input until answered with `Event.Dialog`."""
