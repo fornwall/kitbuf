@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.13"
-# dependencies = ["kitbuf==0.6.0", "matplotlib>=3.11.2,<4", "numpy>=2.5.5,<3"]
+# dependencies = ["kitbuf==0.7.0", "matplotlib>=3.11.2,<4", "numpy>=2.5.5,<3"]
 # ///
 
 from math import tau
@@ -13,12 +13,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.widgets import Button, Slider
 
-from kitbuf import Event, Window
-
-try:
-    from kitbuf import UnsupportedTerminalError
-except ImportError:  # The published 0.6.0 wheel reports startup failures as OSError.
-    UnsupportedTerminalError = OSError
+from kitbuf import Event, UnsupportedTerminalError, Window
 
 BACKGROUND = 0x080F21
 FOREGROUND = "#dcf4ff"
