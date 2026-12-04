@@ -486,6 +486,7 @@ fn main() -> std::io::Result<()> {
                     "click/drag launch · right click burst · space finale · f fps · esc quit";
                 window.text(1, rows - 1, Text::new(hint).dim());
                 window.present()?;
+                window.request_redraw();
             }
             _ => {}
         }

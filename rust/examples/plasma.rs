@@ -35,6 +35,7 @@ fn main() -> std::io::Result<()> {
             Event::Redraw => {
                 draw(&mut window, &palette, start.elapsed().as_secs_f32());
                 window.present()?;
+                window.request_redraw();
             }
             _ => {}
         }

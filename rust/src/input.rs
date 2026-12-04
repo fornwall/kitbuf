@@ -9,8 +9,8 @@ use crate::sys::TermSize;
 pub enum Event {
     /// Time to draw a frame and [`present`](crate::Window::present) it.
     ///
-    /// It comes for every frame, unless
-    /// [`set_continuous`](crate::Window::set_continuous) turned that off.
+    /// It comes after [`request_redraw`](crate::Window::request_redraw), and
+    /// when the window needs a frame, such as when it opens and after a resize.
     Redraw,
     /// A key was pressed, repeated or released.
     Key(KeyEvent),
@@ -31,7 +31,7 @@ pub enum Event {
         ok: bool,
     },
     /// A [`Waker`](crate::Waker) woke the window. It comes as soon as input
-    /// would, also while drawing continuously, and asks for no frame.
+    /// would, also while animating, and asks for no frame.
     Wake,
 }
 

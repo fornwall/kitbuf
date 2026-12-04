@@ -95,8 +95,6 @@ impl Window {
         let options = WindowOptions {
             scale,
             max_fps,
-            // Frames come only when asked for, by request_redraw or the window.
-            continuous: false,
             show_fps,
             background,
         };

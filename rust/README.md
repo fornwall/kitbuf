@@ -39,6 +39,7 @@ fn main() -> std::io::Result<()> {
                 }
                 window.text(1, 0, "hello from the terminal");
                 window.present()?;
+                window.request_redraw(); // Animate.
                 t += 1;
             }
             _ => {}
@@ -50,9 +51,9 @@ fn main() -> std::io::Result<()> {
 
 ## API
 
-- `Window::open(options)`: Enter the alternate screen, until the window is dropped. Fails with `ErrorKind::Unsupported` if the terminal lacks a capability. `WindowOptions` fields: `scale` (default 2), `max_fps` (default 60), `continuous` (default true), `show_fps`, `background`.
+- `Window::open(options)`: Enter the alternate screen, until the window is dropped. Fails with `ErrorKind::Unsupported` if the terminal lacks a capability. `WindowOptions` fields: `scale` (default 2), `max_fps` (default 60), `show_fps`, `background`.
 - `next_event()`: Waits for `Event::Redraw` (time to draw a frame), `Key` (press, repeat, release), `Mouse` (canvas pixel position), `Resize`, `Focus`, `Dialog` or `Wake`. `None` after ctrl+c, an error if the terminal fails.
-- `set_continuous(false)`, `request_redraw()`: Redraw only when asked, and use no CPU while waiting for input.
+- `request_redraw()`: Ask for an `Event::Redraw`, which comes when the window opens, after a resize and after this call. Call it on each redraw to animate. Without it, the window uses no CPU while waiting for input.
 - `size()`, `pixels()`: Canvas size and `0x00RRGGBB` pixels, kept between frames.
 - `is_key_down(key)`, `mouse_pos()`: Polled input state.
 - `text(col, row, text)`, `cells()`: Text over the canvas for the next frame, styled with `Text`, and the terminal size in cells.

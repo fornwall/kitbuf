@@ -56,9 +56,6 @@ pub struct WindowOptions {
     pub scale: u32,
     /// Upper limit on frames per second, 60 by default, or 0 for no limit.
     pub max_fps: u32,
-    /// Whether every frame is drawn (the default), or only those asked for.
-    /// See [`Window::set_continuous`].
-    pub continuous: bool,
     /// Shows a frame rate counter in the lower right corner. Off by default.
     pub show_fps: bool,
     /// Color, as `0x00RRGGBB`, of the terminal background around the
@@ -71,7 +68,6 @@ impl Default for WindowOptions {
         Self {
             scale: 2,
             max_fps: 60,
-            continuous: true,
             show_fps: false,
             background: 0,
         }
@@ -82,8 +78,9 @@ impl Default for WindowOptions {
 ///
 /// Loop over [`next_event`](Self::next_event). On [`Event::Redraw`], draw
 /// into [`pixels`](Self::pixels), overlay [`text`](Self::text) if you like,
-/// and call [`present`](Self::present) to show the frame. Dropping the window
-/// restores the terminal.
+/// and call [`present`](Self::present) to show the frame. To animate, call
+/// [`request_redraw`](Self::request_redraw) on each redraw. Dropping the
+/// window restores the terminal.
 #[derive(Debug)]
 pub struct Window {
     term: Term,
@@ -102,8 +99,6 @@ pub struct Window {
     /// Keys held down, in a list as there are only ever a few.
     keys: Vec<Key>,
     mouse: Option<(f32, f32)>,
-    /// Whether every frame is drawn, or only those asked for.
-    continuous: bool,
     /// Whether a frame was asked for, by the program or for a change kitbuf made.
     redraw: bool,
     /// Minimum time between frames, zero for no limit.
@@ -223,7 +218,6 @@ impl Window {
             events: VecDeque::new(),
             keys: Vec::new(),
             mouse: None,
-            continuous: options.continuous,
             redraw: true,
             frame_interval: Duration::from_secs(1)
                 .checked_div(options.max_fps)
@@ -242,10 +236,10 @@ impl Window {
     /// window.
     ///
     /// Input comes first. [`Event::Redraw`] follows when no input is waiting,
-    /// a frame is wanted (see [`set_continuous`](Self::set_continuous)), the
-    /// frame rate limit allows it and the terminal has caught up with earlier
-    /// frames. So frames are drawn from the freshest input, and over a slow
-    /// link the frame rate drops instead of latency building up.
+    /// a frame was asked for (see [`request_redraw`](Self::request_redraw)),
+    /// the frame rate limit allows it and the terminal has caught up with
+    /// earlier frames. So frames are drawn from the freshest input, and over
+    /// a slow link the frame rate drops instead of latency building up.
     ///
     /// Signals do not end the wait. To respond to one, let its handler call
     /// [`Waker::wake`].
@@ -290,8 +284,9 @@ impl Window {
         }
     }
 
-    /// Asks for an [`Event::Redraw`], for when not drawing
-    /// [continuously](Self::set_continuous).
+    /// Asks for an [`Event::Redraw`]. Call it on each redraw to animate, or
+    /// after input that changes the picture. Without it, the window does no
+    /// work while it waits for input.
     pub const fn request_redraw(&mut self) {
         self.redraw = true;
     }
@@ -301,16 +296,6 @@ impl Window {
     #[must_use]
     pub fn waker(&self) -> Waker {
         Waker(Arc::clone(&self.wake))
-    }
-
-    /// Whether every frame is drawn (the default), or only those asked for.
-    ///
-    /// Continuously, [`Event::Redraw`] comes for every frame, as animation
-    /// needs. Otherwise it only comes after [`request_redraw`](Self::request_redraw)
-    /// or when kitbuf needs one, such as after a resize, and the window does
-    /// no work while it waits for input.
-    pub const fn set_continuous(&mut self, continuous: bool) {
-        self.continuous = continuous;
     }
 
     /// Canvas size in pixels.
@@ -449,9 +434,7 @@ impl Window {
 
     /// When the next frame is due, if one is wanted and the terminal has room for it.
     fn redraw_due(&self) -> Option<Instant> {
-        let ready = (self.continuous || self.redraw)
-            && self.term.has_room()
-            && self.term.pending.is_empty();
+        let ready = self.redraw && self.term.has_room() && self.term.pending.is_empty();
         ready.then_some(self.next_frame)
     }
 

@@ -397,9 +397,9 @@ fn main() -> std::io::Result<()> {
             _ => {}
         }
         // Draw every frame while there is something to show, else wait for input.
-        let busy = explorer.busy();
-        window.set_continuous(busy);
-        if !busy {
+        if explorer.busy() {
+            window.request_redraw();
+        } else {
             last = None;
         }
     }
