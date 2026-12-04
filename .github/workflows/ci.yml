@@ -130,7 +130,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           bin="$RUNNER_TEMP/kitbuf-3.13/bin"
-          "$bin/python" -m pip install mypy==2.4.1 ty==1.0.0 pyrefly==1.5.2
+          "$bin/python" -m pip install mypy==2.4.1 ty==1.1.0 pyrefly==1.5.2
           "$bin/python" -m mypy.stubtest kitbuf --allowlist "$GITHUB_WORKSPACE/tests/stubtest-allowlist.txt"
           cp "$GITHUB_WORKSPACE/tests/typing_api.py" .
           "$bin/ty" check --python "$bin/python" --error unused-ignore-comment typing_api.py
