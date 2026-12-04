@@ -1,18 +1,21 @@
 # Draw your first frame
 
 kitbuf gives Python programs a full-screen pixel canvas in the terminal.
-Run it on Unix with Python 3.13 or later in a terminal that supports kitty
-graphics animation and the kitty keyboard protocol, such as Ghostty, kitty or
-Rex.
+Run it on Unix in a terminal that supports kitty graphics animation and the
+kitty keyboard protocol, such as Ghostty, kitty or Rex.
 
-```sh
-python -m pip install kitbuf
-```
-
-Save this as `canvas.py` and run `python canvas.py`. Press Space to switch
-colors and Q to quit.
+Save this as `canvas.py` and run `chmod +x canvas.py && ./canvas.py` with
+[uv](https://docs.astral.sh/uv/) installed. uv reads the block at the top of
+the script and fetches kitbuf, and Python 3.13 or later if needed. Press Space
+to switch colors and Q to quit.
 
 ```python
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.13"
+# dependencies = ["kitbuf==0.7.0"]
+# ///
+
 from array import array
 
 from kitbuf import Event, Window, rgb
