@@ -57,7 +57,7 @@ fn continuous_window_keeps_drawing() {
 }
 
 #[test]
-fn startup_and_batched_input_are_dispatched_in_order() {
+fn legacy_keys_are_dropped_and_batched_input_dispatched_in_order() {
     if std::env::var_os(CHILD_ENV).is_some() {
         let mut window = Window::open(WindowOptions {
             continuous: false,
@@ -67,29 +67,31 @@ fn startup_and_batched_input_are_dispatched_in_order() {
         let key = Key::Char('a');
         for down in [true, false] {
             assert!(
-                matches!(window.next_event().expect("the terminal works"), Some(Event::Key(k)) if k.key == key),
-                "expected key during startup"
+                matches!(next_input(&mut window), Some(Event::Key(k)) if k.key == key),
+                "expected the key after the keyboard flags"
             );
             assert_eq!(window.is_key_down(key), down, "key state at this event");
         }
-        window.dialog("Continue?");
-        assert_eq!(
-            window.next_event().expect("the terminal works"),
-            Some(Event::Dialog { ok: true })
+        assert!(
+            !window.is_key_down(Key::Right),
+            "no release follows a legacy key"
         );
+        window.dialog("Continue?");
+        assert_eq!(next_input(&mut window), Some(Event::Dialog { ok: true }));
         for (width, height) in [(450, 322), (350, 322)] {
             assert_eq!(
-                window.next_event().expect("the terminal works"),
+                next_input(&mut window),
                 Some(Event::Resize { width, height })
             );
             assert_eq!(window.size(), (width, height));
         }
         for position in [(0.0, 0.0, 0, 0), (-2.0, 325.0, 0, 27)] {
-            let Some(Event::Mouse(mouse)) = window.next_event().expect("the terminal works") else {
+            let Some(Event::Mouse(mouse)) = next_input(&mut window) else {
                 panic!("expected mouse event");
             };
             assert_eq!((mouse.x, mouse.y, mouse.col, mouse.row), position);
         }
+        window.request_redraw();
         assert_eq!(
             window.next_event().expect("the terminal works"),
             Some(Event::Redraw)
@@ -99,12 +101,15 @@ fn startup_and_batched_input_are_dispatched_in_order() {
         return;
     }
     let mut replies = REPLIES;
-    // The press precedes the capability sentinel. Release and 'y' share its read.
-    // The following resizes omit pixel dimensions for one axis, then both.
-    replies[3].1 =
-        b"\x1b[97u\x1b[?62;22c\x1b[97;1:3u\x1b[121u\x1b[48;28;90;644;0t\x1b[48;28;70;0;0t\x1b[<0;0;0M\x1b[<0;-4;650m";
-    let mut term =
-        FakeTerminal::start_with("startup_and_batched_input_are_dispatched_in_order", replies);
+    // A key in the legacy encoding precedes the reply to the keyboard flags
+    // query, which the press, its release and 'y' share a read with. The
+    // following resizes omit pixel dimensions for one axis, then both.
+    replies[0].1 =
+        b"\x1b[C\x1b[?0u\x1b[97u\x1b[97;1:3u\x1b[121u\x1b[48;28;90;644;0t\x1b[48;28;70;0;0t\x1b[<0;0;0M\x1b[<0;-4;650m";
+    let mut term = FakeTerminal::start_with(
+        "legacy_keys_are_dropped_and_batched_input_dispatched_in_order",
+        replies,
+    );
     term.close();
 }
 
@@ -214,6 +219,17 @@ fn quit_with_a_full_output_queue() {
         }
         assert!(Instant::now() < deadline, "quit waited for output to drain");
         thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The next event other than a redraw, which can come between inputs that
+/// reads split up.
+fn next_input(window: &mut Window) -> Option<Event> {
+    loop {
+        match window.next_event().expect("the terminal works") {
+            Some(Event::Redraw) => {}
+            event => return event,
+        }
     }
 }
 

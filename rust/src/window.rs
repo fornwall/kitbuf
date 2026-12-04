@@ -145,6 +145,9 @@ struct Term {
     parser: Parser,
     pending: VecDeque<Input>,
     pixel_mouse: bool,
+    /// Whether the terminal has taken the keyboard flags. Keys typed before
+    /// come in the legacy encoding, which reports no releases.
+    kitty_keys: bool,
     next_size_poll: Option<Instant>,
     /// Frames sent but not yet acknowledged by the terminal.
     in_flight: usize,
@@ -475,6 +478,7 @@ impl Window {
 
     fn handle(&mut self, input: Input) {
         let event = match input {
+            Input::Key(_) if !self.term.kitty_keys => return,
             Input::Key(key) => {
                 if key.state == KeyState::Release {
                     self.keys.retain(|&k| k != key.key);
@@ -500,6 +504,10 @@ impl Window {
                 Event::Focus(focused)
             }
             Input::Resize(size) => return self.resize(size),
+            Input::KeyboardFlags => {
+                self.term.kitty_keys = true;
+                return;
+            }
             _ => return,
         };
         let choice = match (&mut self.dialog, &event) {
@@ -639,6 +647,7 @@ impl Term {
             parser: Parser::default(),
             pending: VecDeque::new(),
             pixel_mouse: false,
+            kitty_keys: false,
             next_size_poll: None,
             in_flight: 0,
             frame_id: 0,
@@ -682,11 +691,12 @@ impl Term {
         term.overlay.reset(size.cols, size.rows);
         let [_, r, g, b] = background.to_be_bytes();
         let pixel_mouse = if term.pixel_mouse { "\x1b[?1016h" } else { "" };
-        // Ends by pushing keyboard flags 1 + 2 + 8 + 16: disambiguate,
-        // releases, all keys as escapes, and text.
+        // Ends by pushing keyboard flags 1 + 2 + 8 + 16 (disambiguate,
+        // releases, all keys as escapes, and text) and asking for them, as
+        // the reply marks where keys start to use them.
         let setup = format!(
             "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b]11;rgb:{r:02x}/{g:02x}/{b:02x}\x1b\\\x1b[2J\
-             \x1b[?1003h\x1b[?1006h{pixel_mouse}\x1b[?1004h\x1b[?2048h\x1b[>27u"
+             \x1b[?1003h\x1b[?1006h{pixel_mouse}\x1b[?1004h\x1b[?2048h\x1b[>27u\x1b[?u"
         );
         let file = term.tty.file().try_clone()?;
         let queue = Arc::clone(&term.queue);
@@ -709,7 +719,6 @@ impl Term {
         out.extend_from_slice(b"\x1b[?u\x1b[?1016$p\x1b[?2048$p\x1b[16t\x1b[>0q");
         let mut probe = Probe::default();
         let mut graphics = probe.graphics.iter_mut();
-        let mut user_input = VecDeque::new();
         self.query(out, QUERY_TIMEOUT, |input| match input {
             Input::Graphics {
                 id: kitty::PROBE_ID,
@@ -728,11 +737,9 @@ impl Term {
             }
             Input::CellSize { width, height } => probe.cell = (width, height),
             Input::Version(version) => probe.version = Some(version),
-            Input::Key(_) | Input::Mouse(_) | Input::Focus(_) => user_input.push_back(input),
+            // Keys typed now are in the legacy encoding: see `kitty_keys`.
             _ => {}
         })?;
-        user_input.append(&mut self.pending);
-        self.pending = user_input;
         Ok(probe)
     }
 
