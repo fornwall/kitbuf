@@ -93,6 +93,10 @@ pub struct Window {
     width: usize,
     height: usize,
     pixels: Vec<u32>,
+    /// Text for the next frame, and what is on screen.
+    overlay: Overlay,
+    /// The layout of the last frame presented.
+    layout: Option<Layout>,
     dialog: Option<Dialog>,
     /// Events for [`Window::next_event`] to return.
     events: VecDeque<Event>,
@@ -135,8 +139,6 @@ impl Waker {
 #[derive(Debug)]
 struct Term {
     tty: Tty,
-    overlay: Overlay,
-    last_layout: Option<Layout>,
     parser: Parser,
     pending: VecDeque<Input>,
     pixel_mouse: bool,
@@ -204,6 +206,8 @@ impl Window {
         let wake = Arc::new(Wake::new()?);
         let (term, size) = Term::open(options.background)?;
         let (width, height) = size.canvas_size(scale);
+        let mut overlay = Overlay::default();
+        overlay.reset(size.cols, size.rows);
         let now = Instant::now();
         Ok(Self {
             term,
@@ -214,6 +218,8 @@ impl Window {
             width,
             height,
             pixels: vec![0; width * height],
+            overlay,
+            layout: None,
             dialog: None,
             events: VecDeque::new(),
             keys: Vec::new(),
@@ -359,7 +365,7 @@ impl Window {
     /// Like the pixels, text is drawn per frame: call this before every
     /// [`present`](Self::present) that should show it.
     pub fn text<'a>(&mut self, col: i32, row: i32, text: impl Into<Text<'a>>) {
-        self.term.overlay.put(col, row, text.into());
+        self.overlay.put(col, row, text.into());
     }
 
     /// Opens a modal dialog with the message and OK and Cancel buttons.
@@ -414,10 +420,20 @@ impl Window {
                 self.wait_input(timeout)?;
             }
             if !self.open || !self.events.is_empty() {
-                self.term.overlay.discard();
+                self.overlay.discard();
                 self.redraw = true;
                 return Ok(());
             }
+        }
+        self.fps.tick();
+        if self.fps.show {
+            let label = format!("{} fps", self.fps.value.round() as u32);
+            let col = i32::from(self.size.cols) - label.len() as i32;
+            let row = i32::from(self.size.rows) - 1;
+            self.overlay.put(col, row, Text::new(&label).dim());
+        }
+        if let Some(dialog) = &self.dialog {
+            dialog.draw(&mut self.overlay);
         }
         let layout = Layout {
             width: self.width,
@@ -425,8 +441,13 @@ impl Window {
             cols: self.size.cols,
             rows: self.size.rows,
         };
+        if self.layout.replace(layout) != Some(layout) {
+            // A new image clears the screen, text included.
+            self.overlay.forget_screen();
+        }
+        let text = self.overlay.flush();
         self.term
-            .present(&self.pixels, layout, &mut self.fps, self.dialog.as_ref())
+            .present(&self.pixels, layout, text)
             .inspect_err(|_| self.open = false)?;
         self.next_frame = (self.next_frame + self.frame_interval).max(Instant::now());
         Ok(())
@@ -542,7 +563,7 @@ impl Window {
             return;
         }
         if (size.cols, size.rows) != (self.size.cols, self.size.rows) {
-            self.term.overlay.reset(size.cols, size.rows);
+            self.overlay.reset(size.cols, size.rows);
         }
         self.size = size;
         self.update_canvas();
@@ -625,8 +646,6 @@ impl Term {
     fn open(background: u32) -> io::Result<(Self, TermSize)> {
         let mut term = Self {
             tty: Tty::open()?,
-            overlay: Overlay::default(),
-            last_layout: None,
             parser: Parser::default(),
             pending: VecDeque::new(),
             pixel_mouse: false,
@@ -671,7 +690,6 @@ impl Term {
             )
         })?;
 
-        term.overlay.reset(size.cols, size.rows);
         let [_, r, g, b] = background.to_be_bytes();
         let pixel_mouse = if term.pixel_mouse { "\x1b[?1016h" } else { "" };
         // Ends by pushing keyboard flags 1 + 2 + 8 + 16 (disambiguate,
@@ -825,28 +843,8 @@ impl Term {
         Ok(woken)
     }
 
-    fn present(
-        &mut self,
-        canvas: &[u32],
-        layout: Layout,
-        fps: &mut Fps,
-        dialog: Option<&Dialog>,
-    ) -> io::Result<()> {
-        fps.tick();
-        if fps.show {
-            let label = format!("{} fps", fps.value.round() as u32);
-            let col = i32::from(layout.cols) - label.len() as i32;
-            self.overlay
-                .put(col, i32::from(layout.rows) - 1, Text::new(&label).dim());
-        }
-        if let Some(dialog) = dialog {
-            dialog.draw(&mut self.overlay);
-        }
-        if self.last_layout.replace(layout) != Some(layout) {
-            // A new image clears the screen, text included.
-            self.overlay.forget_screen();
-        }
-        let text = self.overlay.flush();
+    /// Hands a frame and its text to the writer.
+    fn present(&mut self, canvas: &[u32], layout: Layout, text: Vec<u8>) -> io::Result<()> {
         let mut pixels = std::mem::take(&mut lock_queue(&self.queue).spare);
         canvas.clone_into(&mut pixels);
         self.send(Job::Frame {
