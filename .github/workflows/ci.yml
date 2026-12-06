@@ -169,3 +169,23 @@ jobs:
           sources=(dist/*.tar.gz)
           [[ ${#sources[@]} == 1 && -f "dist/kitbuf-${GITHUB_REF_NAME#v}.tar.gz" ]]
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  github-release:
+    name: Create GitHub Release
+    needs: publish-pypi
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish release notes for the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json url --jq .url; then
+            exit 0
+          fi
+          version=${GITHUB_REF_NAME#v}
+          prerelease=false
+          if [[ ${version%%+*} == *-* ]]; then prerelease=true; fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "kitbuf $version" --generate-notes --prerelease="$prerelease"
