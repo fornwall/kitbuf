@@ -11,9 +11,10 @@ text overlays, and an OK / Cancel dialog. It uses the terminal's input and outpu
 streams, so it works over SSH.
 
 Unix only. Requires a terminal that supports kitty graphics animation and the
-kitty keyboard protocol, such as Ghostty, kitty or Rex. Opening a window in an
-unsupported terminal raises `kitbuf.UnsupportedTerminalError`, a subclass of
-`OSError`.
+kitty keyboard protocol, such as Ghostty, kitty or Rex. On an unsupported
+terminal, `Window()` exits with a message and status 1. Programs that catch
+`kitbuf.UnsupportedTerminalError` (an `OSError`) should open the window with
+`exit_on_unsupported=False`.
 
 Wheels are available for standard CPython 3.13+ and free-threaded CPython 3.14+ on
 Linux (x86-64 and AArch64) and macOS (Apple Silicon).
@@ -29,8 +30,9 @@ the functionality for Rust applications.
 
 ![Launching the demo in kitty and dragging the Frequency and Harmonic sliders as the waves move.](https://raw.githubusercontent.com/fornwall/kitbuf/main/docs/harmonic-playground.gif)
 
-Run `./matplotlib-example.py` with [uv](https://docs.astral.sh/uv/) installed for an
-interactive demo.
+Run `./matplotlib-example.py` with [uv](https://docs.astral.sh/uv/) for an
+interactive demo. To try the kitbuf code in your checkout, run
+`uv run --with . --script matplotlib-example.py`.
 
 [Download the script](https://raw.githubusercontent.com/fornwall/kitbuf/main/matplotlib-example.py)
 or inspect it below:
@@ -51,7 +53,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.widgets import Button, Slider
 
-from kitbuf import Event, UnsupportedTerminalError, Window
+from kitbuf import Event, Window
 
 BACKGROUND = 0x080F21
 FOREGROUND = "#dcf4ff"
@@ -172,12 +174,7 @@ class WaveDemo:
 
 
 def main():
-    try:
-        window = Window(scale=1, max_fps=30, background=BACKGROUND)
-    except UnsupportedTerminalError as error:
-        raise SystemExit(str(error)) from None
-
-    with window:
+    with Window(scale=1, max_fps=30, background=BACKGROUND) as window:
         demo = WaveDemo()
         previous = monotonic()
         for event in window:

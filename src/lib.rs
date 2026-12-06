@@ -7,7 +7,7 @@ use std::io;
 use events::{Event, Mods};
 use kitbuf_core::{Text, Window as NativeWindow, WindowOptions};
 use pyo3::{
-    exceptions::{PyOSError, PyOverflowError, PyValueError},
+    exceptions::{PyOSError, PyOverflowError, PySystemExit, PyValueError},
     prelude::*,
 };
 
@@ -24,9 +24,11 @@ pyo3::create_exception!(
 /// the window for input and redraw events. Ctrl+C ends iteration, and a
 /// terminal failure raises `OSError`. Both close the window. Signal handlers
 /// run while the window waits, and exceptions they raise propagate.
-/// Opening a window raises `UnsupportedTerminalError` if the terminal lacks
-/// usable kitty graphics animation or the kitty keyboard protocol, or cannot
-/// report its pixel size. A probe that times out raises `TimeoutError`.
+/// Opening a window raises `SystemExit` with a diagnostic if the terminal
+/// lacks usable kitty graphics animation or the kitty keyboard protocol, or
+/// cannot report its pixel size. Pass `exit_on_unsupported=False` to handle
+/// those failures as `UnsupportedTerminalError`. A probe that times out
+/// raises `TimeoutError`.
 ///
 /// `scale` is the canvas pixel size in terminal pixels, at least 1. Larger
 /// values reduce the number of pixels to draw. `max_fps` limits the frame rate
@@ -78,13 +80,14 @@ impl Window {
 #[pymethods]
 impl Window {
     #[new]
-    #[pyo3(signature = (*, scale=2, max_fps=60, show_fps=false, background=0))]
+    #[pyo3(signature = (*, scale=2, max_fps=60, show_fps=false, background=0, exit_on_unsupported=true))]
     fn new(
         py: Python<'_>,
         scale: i64,
         max_fps: Option<i64>,
         show_fps: bool,
         background: i64,
+        exit_on_unsupported: bool,
     ) -> PyResult<Self> {
         let scale = positive(scale, SCALE_ERROR)?;
         // The core takes 0 for no limit.
@@ -99,10 +102,13 @@ impl Window {
             background,
         };
         let window = py.detach(|| NativeWindow::open(options)).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::Unsupported {
-                UnsupportedTerminalError::new_err(error.to_string())
+            if error.kind() != io::ErrorKind::Unsupported {
+                return PyErr::from(error);
+            }
+            if exit_on_unsupported {
+                PySystemExit::new_err(error.to_string())
             } else {
-                PyErr::from(error)
+                UnsupportedTerminalError::new_err(error.to_string())
             }
         })?;
         Ok(Self {

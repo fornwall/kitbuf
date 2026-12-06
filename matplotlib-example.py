@@ -13,7 +13,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.widgets import Button, Slider
 
-from kitbuf import Event, UnsupportedTerminalError, Window
+from kitbuf import Event, Window
 
 BACKGROUND = 0x080F21
 FOREGROUND = "#dcf4ff"
@@ -134,12 +134,7 @@ class WaveDemo:
 
 
 def main():
-    try:
-        window = Window(scale=1, max_fps=30, background=BACKGROUND)
-    except UnsupportedTerminalError as error:
-        raise SystemExit(str(error)) from None
-
-    with window:
+    with Window(scale=1, max_fps=30, background=BACKGROUND) as window:
         demo = WaveDemo()
         previous = monotonic()
         for event in window:

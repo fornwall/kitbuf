@@ -31,7 +31,7 @@ PTY_TERMINAL = dedent(r"""
 """)
 
 
-def run_child(test, probe):
+def run_child(test, probe, *, exit_message=None):
     result = subprocess.run(
         [sys.executable, "-Ic", probe],
         start_new_session=True,
@@ -39,7 +39,9 @@ def run_child(test, probe):
         text=True,
         timeout=10,
     )
-    test.assertEqual(result.returncode, 0, result.stderr)
+    test.assertEqual(result.returncode, 0 if exit_message is None else 1, result.stderr)
+    if exit_message is not None:
+        test.assertEqual(result.stderr, exit_message + "\n")
     return result.stdout
 
 
@@ -133,13 +135,16 @@ class PackageTests(unittest.TestCase):
                 fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
                 tty.setraw(slave)
                 os.write(master, b"{replies}\x1b[?1;2c")
-                try:
-                    kitbuf.Window()
-                except kitbuf.UnsupportedTerminalError as error:
-                    print(error)
             """)
             with self.subTest(message):
-                self.assertEqual(run_child(self, probe), message + "\n")
+                self.assertEqual(run_child(self, probe + "kitbuf.Window()", exit_message=message), "")
+                recover = dedent("""
+                    try:
+                        kitbuf.Window(exit_on_unsupported=False)
+                    except kitbuf.UnsupportedTerminalError as error:
+                        print(error)
+                """)
+                self.assertEqual(run_child(self, probe + recover), message + "\n")
 
     def test_signal_handlers_run_while_waiting(self):
         # An alarm every 10 ms runs a handler while present waits for the

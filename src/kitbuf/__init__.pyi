@@ -279,9 +279,11 @@ class Window:
     the window for input and redraw events. Ctrl+C ends iteration, and a
     terminal failure raises `OSError`. Both close the window. Signal handlers
     run while the window waits, and exceptions they raise propagate.
-    Opening a window raises `UnsupportedTerminalError` if the terminal lacks
-    usable kitty graphics animation or the kitty keyboard protocol, or cannot
-    report its pixel size. A probe that times out raises `TimeoutError`.
+    Opening a window raises `SystemExit` with a diagnostic if the terminal
+    lacks usable kitty graphics animation or the kitty keyboard protocol, or
+    cannot report its pixel size. Pass `exit_on_unsupported=False` to handle
+    those failures as `UnsupportedTerminalError`. A probe that times out
+    raises `TimeoutError`.
 
     `scale` is the canvas pixel size in terminal pixels, at least 1. Larger
     values reduce the number of pixels to draw. `max_fps` limits the frame rate
@@ -301,6 +303,7 @@ class Window:
         max_fps: int | None = 60,
         show_fps: bool = False,
         background: int = 0,
+        exit_on_unsupported: bool = True,
     ) -> Self: ...
     def __enter__(self) -> Self: ...
     def __exit__(
