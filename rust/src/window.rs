@@ -652,35 +652,12 @@ impl Term {
             queue: Arc::default(),
             writer: None,
         };
-        let probe = term.probe()?;
-        let unsupported = |message: &str| io::Error::new(io::ErrorKind::Unsupported, message);
-        let [graphics, animation] = probe.graphics;
-        if !graphics {
-            return Err(unsupported(
-                "terminal does not support the kitty graphics protocol",
-            ));
-        }
-        if !animation {
-            return Err(unsupported(
-                "terminal does not support kitty graphics animation",
-            ));
-        }
-        if let Some(version) = probe.version.as_deref().and_then(kitty_before_0_49) {
-            let message = format!("kitty 0.49 or later required (found {version})");
-            return Err(unsupported(&message));
-        }
-        if !probe.keyboard {
-            return Err(unsupported(
-                "terminal does not support the kitty keyboard protocol",
-            ));
-        }
+        let file = term.tty.file().try_clone()?;
+        let (probe, size) = term.probe().inspect_err(|_| term.leave_screen())?;
         term.pixel_mouse = probe.pixel_mouse.unwrap_or(false);
         if !probe.resize_reports.unwrap_or(false) {
             term.next_size_poll = Some(Instant::now() + SIZE_POLL);
         }
-
-        let size = term.tty.size()?.grid(probe.cell);
-        let size = size.ok_or_else(|| unsupported("terminal did not report its pixel size"))?;
 
         let [_, r, g, b] = background.to_be_bytes();
         let pixel_mouse = if term.pixel_mouse { "\x1b[?1016h" } else { "" };
@@ -688,26 +665,33 @@ impl Term {
         // releases, all keys as escapes, and text) and asking for them, as
         // the reply marks where keys start to use them.
         let setup = format!(
-            "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b]11;rgb:{r:02x}/{g:02x}/{b:02x}\x1b\\\x1b[2J\
+            "\x1b[?25l\x1b[?7l\x1b]11;rgb:{r:02x}/{g:02x}/{b:02x}\x1b\\\x1b[2J\
              \x1b[?1003h\x1b[?1006h{pixel_mouse}\x1b[?1004h\x1b[?2048h\x1b[>27u\x1b[?u"
         );
-        let file = term.tty.file().try_clone()?;
         let queue = Arc::clone(&term.queue);
         let pace_uploads = probe.pixel_mouse.is_some() && probe.resize_reports.is_some();
-        term.writer = Some(
-            thread::Builder::new()
-                .name("kitbuf-writer".into())
-                .spawn(move || writer(&file, &queue, pace_uploads))?,
-        );
+        let writer = thread::Builder::new()
+            .name("kitbuf-writer".into())
+            .spawn(move || writer(&file, &queue, pace_uploads))
+            .inspect_err(|_| term.leave_screen())?;
+        term.writer = Some(writer);
         term.tty
             .write_until(setup.as_bytes(), Instant::now() + QUERY_TIMEOUT)
             .inspect_err(|_| term.close())?;
         Ok((term, size))
     }
 
-    /// Queries the terminal's capabilities.
-    fn probe(&mut self) -> io::Result<Probe> {
-        let mut out = Vec::new();
+    /// Leaves the alternate screen that the probe entered, when opening fails
+    /// before the setup.
+    fn leave_screen(&self) {
+        let deadline = Instant::now() + CLOSE_TIMEOUT;
+        self.tty.write_until(b"\x1b[?1049l", deadline).ok();
+    }
+
+    /// Enters the alternate screen, which hides what a terminal prints for
+    /// queries it does not understand, and checks the terminal's capabilities.
+    fn probe(&mut self) -> io::Result<(Probe, TermSize)> {
+        let mut out = b"\x1b[?1049h".to_vec();
         kitty::probe(&mut out);
         out.extend_from_slice(b"\x1b[?u\x1b[?1016$p\x1b[?2048$p\x1b[16t\x1b[>0q");
         let mut probe = Probe::default();
@@ -733,7 +717,31 @@ impl Term {
             // Keys typed now are in the legacy encoding: see `Window::kitty_keys`.
             _ => {}
         })?;
-        Ok(probe)
+
+        let unsupported = |message: &str| io::Error::new(io::ErrorKind::Unsupported, message);
+        let [graphics, animation] = probe.graphics;
+        if !graphics {
+            return Err(unsupported(
+                "terminal does not support the kitty graphics protocol",
+            ));
+        }
+        if !animation {
+            return Err(unsupported(
+                "terminal does not support kitty graphics animation",
+            ));
+        }
+        if let Some(version) = probe.version.as_deref().and_then(kitty_before_0_49) {
+            let message = format!("kitty 0.49 or later required (found {version})");
+            return Err(unsupported(&message));
+        }
+        if !probe.keyboard {
+            return Err(unsupported(
+                "terminal does not support the kitty keyboard protocol",
+            ));
+        }
+        let size = self.tty.size()?.grid(probe.cell);
+        let size = size.ok_or_else(|| unsupported("terminal did not report its pixel size"))?;
+        Ok((probe, size))
     }
 
     /// Appends a device attributes request and consumes replies through its

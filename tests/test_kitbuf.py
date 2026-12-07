@@ -138,11 +138,16 @@ class PackageTests(unittest.TestCase):
             """)
             with self.subTest(message):
                 self.assertEqual(run_child(self, probe + "kitbuf.Window()", exit_message=message), "")
-                recover = dedent("""
+                # The probe runs in the alternate screen, so that a terminal
+                # printing the queries it does not understand shows nothing.
+                recover = dedent(r"""
                     try:
                         kitbuf.Window(exit_on_unsupported=False)
                     except kitbuf.UnsupportedTerminalError as error:
                         print(error)
+                    output = os.read(master, 65536)
+                    assert output.startswith(b"\x1b[?1049h"), output
+                    assert output.endswith(b"\x1b[?1049l"), output
                 """)
                 self.assertEqual(run_child(self, probe + recover), message + "\n")
 
