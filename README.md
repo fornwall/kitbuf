@@ -43,7 +43,7 @@ Inspect it below:
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.13"
-# dependencies = ["kitbuf==0.8.0", "matplotlib>=3.11.2,<4", "numpy>=2.5.5,<3"]
+# dependencies = ["kitbuf==0.9.0", "matplotlib>=3.11.2,<4", "numpy>=2.5.5,<3"]
 # ///
 
 from math import tau
