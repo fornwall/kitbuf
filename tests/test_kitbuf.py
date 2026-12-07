@@ -147,9 +147,10 @@ class PackageTests(unittest.TestCase):
                         kitbuf.Window(exit_on_unsupported=False)
                     except kitbuf.UnsupportedTerminalError as error:
                         print(error)
-                    output = os.read(master, 65536)
+                    output = b""
+                    while not output.endswith(b"\x1b[?1049l"):
+                        output += os.read(master, 4096)
                     assert output.startswith(b"\x1b[?1049h"), output
-                    assert output.endswith(b"\x1b[?1049l"), output
                 """)
                 self.assertEqual(run_child(self, probe + recover), message + "\n")
 
