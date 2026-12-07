@@ -30,12 +30,14 @@ the functionality for Rust applications.
 
 ![Launching the demo in kitty and dragging the Frequency and Harmonic sliders as the waves move.](https://raw.githubusercontent.com/fornwall/kitbuf/main/docs/harmonic-playground.gif)
 
-Run `./matplotlib-example.py` with [uv](https://docs.astral.sh/uv/) for an
-interactive demo. To try the kitbuf code in your checkout, run
-`uv run --with . --script matplotlib-example.py`.
+An [example script](https://raw.githubusercontent.com/fornwall/kitbuf/main/matplotlib-example.py) using
+[matplotlib](https://matplotlib.org/) can be executed with `uv`:
 
-[Download the script](https://raw.githubusercontent.com/fornwall/kitbuf/main/matplotlib-example.py)
-or inspect it below:
+```sh
+uv run https://raw.githubusercontent.com/fornwall/kitbuf/main/matplotlib-example.py
+```
+
+Inspect it below:
 
 ```python
 #!/usr/bin/env -S uv run --script
