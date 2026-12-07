@@ -106,7 +106,7 @@ impl Window {
                 return PyErr::from(error);
             }
             if exit_on_unsupported {
-                PySystemExit::new_err(error.to_string())
+                PySystemExit::new_err(format!("Error: {error}"))
             } else {
                 UnsupportedTerminalError::new_err(error.to_string())
             }

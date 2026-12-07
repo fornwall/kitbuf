@@ -137,7 +137,9 @@ class PackageTests(unittest.TestCase):
                 os.write(master, b"{replies}\x1b[?1;2c")
             """)
             with self.subTest(message):
-                self.assertEqual(run_child(self, probe + "kitbuf.Window()", exit_message=message), "")
+                # Only the exit diagnostic gets a prefix, not the exception.
+                exit_message = "Error: " + message
+                self.assertEqual(run_child(self, probe + "kitbuf.Window()", exit_message=exit_message), "")
                 # The probe runs in the alternate screen, so that a terminal
                 # printing the queries it does not understand shows nothing.
                 recover = dedent(r"""
