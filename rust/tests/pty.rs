@@ -809,9 +809,11 @@ impl FakeTerminal {
     /// restores the terminal.
     fn close(&mut self) {
         let start = self.written.len();
-        // Ctrl+c in the kitty keyboard protocol.
+        // Ctrl+c in the kitty keyboard protocol, typed on a Russian layout. The
+        // place of the key on a US keyboard only comes when asked for.
+        assert!(self.wrote(0, b"\x1b[>31u"), "missing keyboard flags");
         self.pty
-            .write_all(b"\x1b[99;5u")
+            .write_all(b"\x1b[1089::99;5u")
             .expect("ctrl+c is written");
         self.wait_exit(start);
     }

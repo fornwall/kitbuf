@@ -355,12 +355,22 @@ fn csi_input(prefix: Option<u8>, params: &[u8], intermediates: &[u8], fin: u8) -
         (None, [], b'O') => Some(Input::Focus(false)),
         (None, [], _) => {
             let first = params.next()?;
-            let key = match fin {
+            let mut key = match fin {
                 b'u' => kitty_code(first_number(first)?),
                 b'~' => tilde_key(first_number(first)?)?,
                 _ => letter_key(fin)?,
             };
             let (mods, state) = mods_and_state(params.next().unwrap_or_default());
+            // On a layout without Latin letters, ctrl+c is the key in the place
+            // of c on a US keyboard. A release has to match its press, which may
+            // have come before ctrl.
+            if mods.ctrl
+                && state != KeyState::Release
+                && matches!(key, Key::Char(c) if !c.is_ascii())
+                && first.split(':').nth(2) == Some("99")
+            {
+                key = Key::Char('c');
+            }
             let text = if fin == b'u' {
                 params.next().and_then(key_text)
             } else {
@@ -560,6 +570,15 @@ mod tests {
             ("Å\r\x03\x1bb\x1b[98u", (Key::Char('b'), NONE, Press, None)),
             // An unfinished OSC is abandoned when a new escape sequence starts.
             ("\x1b]title\x1b[233;3u", (Key::Char('é'), ALT, Press, None)),
+            // The Cyrillic es of a Russian layout makes ctrl+c, and is otherwise itself.
+            ("\x1b[1089::99;5u", (Key::Char('c'), CTRL, Press, None)),
+            ("\x1b[1089::99u", (Key::Char('\u{441}'), NONE, Press, None)),
+            (
+                "\x1b[1089::99;5:3u",
+                (Key::Char('\u{441}'), CTRL, Release, None),
+            ),
+            // On Dvorak, j is in the place of c.
+            ("\x1b[106::99;5u", (Key::Char('j'), CTRL, Press, None)),
         ];
         let bytes: String = cases.iter().map(|&(seq, _)| seq).collect();
         let out = parse(bytes.as_bytes());

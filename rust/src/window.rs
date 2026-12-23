@@ -667,12 +667,12 @@ impl Term {
 
         let [_, r, g, b] = background.to_be_bytes();
         let pixel_mouse = if term.pixel_mouse { "\x1b[?1016h" } else { "" };
-        // Ends by pushing keyboard flags 1 + 2 + 8 + 16 (disambiguate,
-        // releases, all keys as escapes, and text) and asking for them, as
-        // the reply marks where keys start to use them.
+        // Ends by pushing keyboard flags 1 + 2 + 4 + 8 + 16 (disambiguate,
+        // releases, US layout keys for ctrl+c, all keys as escapes, and text)
+        // and asking for them, as the reply marks where keys start to use them.
         let setup = format!(
             "\x1b[?25l\x1b[?7l\x1b]11;rgb:{r:02x}/{g:02x}/{b:02x}\x1b\\\x1b[2J\
-             \x1b[?1003h\x1b[?1006h{pixel_mouse}\x1b[?1004h\x1b[?2048h\x1b[>27u\x1b[?u"
+             \x1b[?1003h\x1b[?1006h{pixel_mouse}\x1b[?1004h\x1b[?2048h\x1b[>31u\x1b[?u"
         );
         let queue = Arc::clone(&term.queue);
         let pace_uploads = probe.pixel_mouse.is_some() && probe.resize_reports.is_some();
