@@ -256,7 +256,7 @@ if __name__ == "__main__":
   Cairo surface before presenting it and wait for `present` to return before
   another thread writes to the buffer.
 - For the bytes red, green, blue, alpha, as in Matplotlib's `buffer_rgba()`
-  and NumPy arrays of Pillow or imageio images, call
+  and NumPy arrays of RGBA images from Pillow or imageio, call
   `window.present(pixels, order="rgba")`. Alpha is ignored.
 - `Event.Redraw` comes when the window opens, after a resize, and after
   `window.request_redraw()`. Call it on each redraw to animate, or after
