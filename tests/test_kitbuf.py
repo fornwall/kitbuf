@@ -514,6 +514,8 @@ class WindowTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, f"^{re.escape(message)}$", msg=message):
                         call()
                 self.assertEqual(window.scale, 1)
+                set_scale(2**32)  # In range, though it does not fit a u32.
+                self.assertEqual(window.size, (1, 1))
                 self.assertEqual(kitbuf.rgb(255, 255, 255), 0xFFFFFF)
                 window.text(0, 0, "x", fg=0xFFFFFF, bg=0)
 

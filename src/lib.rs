@@ -7,7 +7,7 @@ use std::io;
 use events::{Event, Mods};
 use kitbuf_core::{Text, Window as NativeWindow, WindowOptions};
 use pyo3::{
-    exceptions::{PyOSError, PyOverflowError, PySystemExit, PyValueError},
+    exceptions::{PyOSError, PySystemExit, PyValueError},
     prelude::*,
 };
 
@@ -53,7 +53,8 @@ fn positive(value: i64, message: &'static str) -> PyResult<u32> {
     if value < 1 {
         return Err(PyValueError::new_err(message));
     }
-    u32::try_from(value).map_err(|error| PyOverflowError::new_err(error.to_string()))
+    // Scales and frame rates beyond u32::MAX have the same effect as u32::MAX.
+    Ok(u32::try_from(value).unwrap_or(u32::MAX))
 }
 
 /// Converts a 0x00RRGGBB color argument.
