@@ -253,23 +253,19 @@ fn parse_one(b: &[u8]) -> Option<Parsed> {
     }
     match *b.get(1)? {
         b'[' => parse_csi(b),
-        b'_' | b'P' | b']' | b'^' | b'X' => parse_string(b),
+        b'_' | b'P' => parse_string(b),
         _ => Some((1, None)),
     }
 }
 
-/// Parses an APC, DCS, OSC, PM or SOS string terminated by ST (or BEL).
+/// Parses an APC or DCS string, which kitty graphics and XTVERSION reply with.
 fn parse_string(b: &[u8]) -> Option<Parsed> {
-    let i = 2 + b[2..].iter().position(|&byte| matches!(byte, ESC | 0x07))?;
-    let end = if b[i] == 0x07 {
-        i + 1
-    } else if *b.get(i + 1)? == b'\\' {
-        i + 2
-    } else {
+    let end = 2 + b[2..].iter().position(|&byte| byte == ESC)?;
+    if *b.get(end + 1)? != b'\\' {
         // A new escape sequence aborts the string.
-        return Some((i, None));
-    };
-    Some((end, string_input(b[1], &b[2..i])))
+        return Some((end, None));
+    }
+    Some((end + 2, string_input(b[1], &b[2..end])))
 }
 
 fn string_input(kind: u8, body: &[u8]) -> Option<Input> {
@@ -576,8 +572,11 @@ mod tests {
             ("\x1b[57427u", (Key::Other(57427), NONE, Press, None)),
             // Bytes outside escape sequences, such as pasted text, are not keys.
             ("Å\r\x03\x1bb\x1b[98u", (Key::Char('b'), NONE, Press, None)),
-            // An unfinished OSC is abandoned when a new escape sequence starts.
-            ("\x1b]title\x1b[233;3u", (Key::Char('é'), ALT, Press, None)),
+            // An unfinished reply is abandoned when a new escape sequence starts.
+            (
+                "\x1b]title\x07\x1b_Gi=1\x1b[233;3u",
+                (Key::Char('é'), ALT, Press, None),
+            ),
             // The Cyrillic es of a Russian layout makes ctrl+c, and is otherwise itself.
             ("\x1b[1089::99;5u", (Key::Char('c'), CTRL, Press, None)),
             ("\x1b[1089::99u", (Key::Char('\u{441}'), NONE, Press, None)),
