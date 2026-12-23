@@ -2,6 +2,7 @@ import ast
 import ctypes
 import inspect
 import re
+import signal
 import subprocess
 import sys
 import unittest
@@ -413,6 +414,37 @@ class WindowTests(unittest.TestCase):
 
         with self.subTest(label="Python buffer exporter"):
             self.assertEqual(self.presented(Exporter(), check=released), SOLID)
+
+    def test_callbacks_use_the_window(self):
+        # Signal handlers run while the window waits, and buffer exporters
+        # while it presents.
+        def alarm(callback):
+            signal.signal(signal.SIGALRM, lambda signum, frame: callback())
+            signal.setitimer(signal.ITIMER_REAL, 0.05)
+
+        def check():
+            with kitbuf.Window(scale=1, max_fps=5) as window:
+
+                class Exporter:
+                    def __buffer__(self, flags):
+                        width, height = window.size
+                        return memoryview(b"\x01" * 4 * width * height)
+
+                next(window)
+                window.present(Exporter())
+                # Present a frame while another waits 200 ms for the frame
+                # rate limit. Both are shown.
+                alarm(lambda: window.present(b"\x02" * 32))
+                window.present(b"\x03" * 32)
+                # The terminal presses ctrl+c after three frames.
+                self.assertIsNone(next(window, None))
+            with kitbuf.Window() as window:
+                next(window)
+                alarm(window.close)
+                self.assertIsNone(next(window, None))
+
+        frames = edits(fake_terminal.run(check, frames=3))
+        self.assertEqual({data[0] for frame in frames for _, data in frame}, {1, 2, 3})
 
     def test_present_rgba(self):
         raw = bytes([0x12, 0x34, 0x56, 0xFF]) * 8

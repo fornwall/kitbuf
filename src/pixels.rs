@@ -6,15 +6,20 @@ use pyo3::{
     types::PyMemoryView,
 };
 
-/// Copy while attached to Python. The exporter can release or reuse its storage
-/// as soon as this returns, including while kitbuf waits for the terminal.
+/// Exports the caller's buffer. An exporter written in Python may use the
+/// window here and when the buffer drops, so neither can happen while it is
+/// borrowed.
+pub fn export(pixels: &Bound<'_, PyAny>) -> PyResult<PyUntypedBuffer> {
+    // PyO3 refuses exports without strides, which ctypes arrays leave out. A
+    // memoryview fills them in.
+    PyUntypedBuffer::get(PyMemoryView::from(pixels)?.as_any())
+}
+
+/// Copies the pixels to the canvas.
 ///
 /// With `rgba`, the bytes of a pixel are red, green, blue and alpha. Otherwise
 /// they are a native-endian 0x00RRGGBB word.
-pub fn copy(pixels: &Bound<'_, PyAny>, window: &mut Window, rgba: bool) -> PyResult<()> {
-    // PyO3 refuses exports without strides, which ctypes arrays leave out. A
-    // memoryview fills them in.
-    let buffer = PyUntypedBuffer::get(PyMemoryView::from(pixels)?.as_any())?;
+pub fn copy(buffer: &PyUntypedBuffer, window: &mut Window, rgba: bool) -> PyResult<()> {
     if !buffer.is_c_contiguous() {
         return Err(PyBufferError::new_err("pixels must be C-contiguous"));
     }

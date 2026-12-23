@@ -23,7 +23,8 @@ pyo3::create_exception!(
 /// Use `with Window(...) as window` to restore the terminal on exit. Iterate over
 /// the window for input and redraw events. Ctrl+C ends iteration, and a
 /// terminal failure raises `OSError`. Both close the window. Signal handlers
-/// run while the window waits, and exceptions they raise propagate.
+/// run while the window waits. They can use the window, and exceptions they
+/// raise propagate.
 /// Opening a window raises `SystemExit` with a diagnostic if the terminal
 /// lacks usable kitty graphics animation or the kitty keyboard protocol, or
 /// cannot report its pixel size. Pass `exit_on_unsupported=False` to handle
@@ -63,17 +64,17 @@ fn color(value: i64, message: &'static str) -> PyResult<u32> {
         .ok_or_else(|| PyValueError::new_err(message))
 }
 
+fn closed() -> PyErr {
+    PyValueError::new_err("window is closed")
+}
+
 impl Window {
     fn inner(&self) -> PyResult<&NativeWindow> {
-        self.inner
-            .as_ref()
-            .ok_or_else(|| PyValueError::new_err("window is closed"))
+        self.inner.as_ref().ok_or_else(closed)
     }
 
     fn inner_mut(&mut self) -> PyResult<&mut NativeWindow> {
-        self.inner
-            .as_mut()
-            .ok_or_else(|| PyValueError::new_err("window is closed"))
+        self.inner.as_mut().ok_or_else(closed)
     }
 }
 
@@ -141,17 +142,11 @@ impl Window {
         slf
     }
 
-    fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<Event>> {
-        let Some(window) = self.inner.as_mut() else {
-            return Ok(None);
-        };
-        let result = wait(py, || window.try_next_event())?;
-        // Ctrl+c and terminal failures close the native window: restore the
-        // terminal now, and let later calls raise as on a closed window.
-        if !matches!(result, Ok(Some(_))) {
-            self.close(py);
-        }
-        Ok(result?.map(Into::into))
+    fn __next__(slf: &Bound<'_, Self>) -> PyResult<Option<Event>> {
+        let event = wait(slf, |window| {
+            Ok(slf.py().detach(|| window.try_next_event()))
+        })?;
+        Ok(event.map(Into::into))
     }
 
     /// Return a `Waker` with which other threads can end the window's wait for events.
@@ -300,7 +295,7 @@ impl Window {
     /// for a buffer that is not C-contiguous, and `ValueError` when the shape
     /// or size does not match the canvas or `order` is unknown.
     #[pyo3(signature = (pixels, *, order="bgra"))]
-    fn present(&mut self, pixels: &Bound<'_, PyAny>, order: &str) -> PyResult<()> {
+    fn present(slf: &Bound<'_, Self>, pixels: &Bound<'_, PyAny>, order: &str) -> PyResult<()> {
         let rgba = match order {
             "bgra" => false,
             "rgba" => true,
@@ -310,14 +305,13 @@ impl Window {
                 ));
             }
         };
-        let window = self.inner_mut()?;
-        pixels::copy(pixels, window, rgba)?;
-        let py = pixels.py();
-        let result = wait(py, || window.try_present(false))?;
-        if result.is_err() {
-            self.close(py);
-        }
-        Ok(result?)
+        let buffer = pixels::export(pixels)?;
+        wait(slf, |window| {
+            // Copy again after a signal, as its handler may have presented a frame.
+            pixels::copy(&buffer, window, rgba)?;
+            Ok(slf.py().detach(|| window.try_present(false).map(Some)))
+        })?
+        .ok_or_else(closed)
     }
 }
 
@@ -342,17 +336,32 @@ impl Waker {
     }
 }
 
-/// Waits without the GIL. As PEP 475 asks, a signal runs the Python signal
-/// handlers, and the wait resumes unless one of them raises.
-fn wait<T: Send>(
-    py: Python<'_>,
-    mut f: impl FnMut() -> io::Result<T> + Send,
-) -> PyResult<io::Result<T>> {
+/// Returns what `f` waits for, or None once the window is closed. As PEP 475
+/// asks, a signal runs the Python signal handlers, and `f` is called again
+/// unless one of them raises. The window is not borrowed while they run, so
+/// that they can use it.
+fn wait<T>(
+    slf: &Bound<'_, Window>,
+    mut f: impl FnMut(&mut NativeWindow) -> PyResult<io::Result<Option<T>>>,
+) -> PyResult<Option<T>> {
+    let py = slf.py();
     loop {
-        match py.detach(&mut f) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => py.check_signals()?,
-            result => return Ok(result),
+        let mut this = slf.try_borrow_mut()?;
+        let Some(window) = this.inner.as_mut() else {
+            return Ok(None);
+        };
+        match f(window)? {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Ok(Some(value)) => return Ok(Some(value)),
+            // Ctrl+c and terminal failures close the native window: restore the
+            // terminal now, and let later calls raise as on a closed window.
+            result => {
+                this.close(py);
+                return Ok(result?);
+            }
         }
+        drop(this);
+        py.check_signals()?;
     }
 }
 
