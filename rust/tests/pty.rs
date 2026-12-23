@@ -414,7 +414,7 @@ fn handle_signals() {
     let kind = window.try_next_event().err().map(|e| e.kind());
     assert_eq!(kind, Some(io::ErrorKind::Interrupted), "waiting for input");
     window.text(0, 0, "resumed");
-    let kind = window.try_present().err().map(|e| e.kind());
+    let kind = window.try_present(true).err().map(|e| e.kind());
     assert_eq!(kind, Some(io::ErrorKind::Interrupted), "waiting to present");
     window
         .present()
@@ -639,7 +639,9 @@ fn show_window(animate: bool) {
         match event {
             Event::Redraw => {
                 window.pixels()[0] ^= 0xff_ffff;
+                let pixel = window.pixels()[0];
                 window.present().expect("the frame is presented");
+                assert_eq!(window.pixels()[0], pixel, "the canvas is kept");
                 if animate {
                     window.request_redraw();
                 } else {

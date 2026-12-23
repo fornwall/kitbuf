@@ -396,7 +396,7 @@ impl Window {
     ///
     /// Fails if the terminal can no longer be written to.
     pub fn present(&mut self) -> io::Result<()> {
-        retry(|| self.try_present())
+        retry(|| self.try_present(true))
     }
 
     /// Like [`present`](Self::present), but a signal ends the wait with
@@ -404,12 +404,15 @@ impl Window {
     /// resume waiting and then show it. For bindings, like
     /// [`try_next_event`](Self::try_next_event).
     ///
+    /// Without `keep`, a frame shown leaves older pixels on the canvas. This
+    /// saves a copy for bindings that replace them all before each frame.
+    ///
     /// # Errors
     ///
     /// Fails with `Interrupted` after a signal, and if the terminal can no
     /// longer be written to.
     #[doc(hidden)]
-    pub fn try_present(&mut self) -> io::Result<()> {
+    pub fn try_present(&mut self, keep: bool) -> io::Result<()> {
         if !self.open {
             return Ok(());
         }
@@ -455,8 +458,18 @@ impl Window {
             self.overlay.forget_screen();
         }
         let text = self.overlay.flush();
+        let mut pixels = std::mem::take(&mut lock_queue(&self.term.queue).spare);
+        if keep {
+            self.pixels.clone_into(&mut pixels);
+        } else {
+            // Swap the canvas for a buffer that the writer is done with.
+            if pixels.len() != self.pixels.len() {
+                pixels = vec![0; self.pixels.len()];
+            }
+            std::mem::swap(&mut self.pixels, &mut pixels);
+        }
         self.term
-            .present(&self.pixels, layout, text)
+            .present(pixels, layout, text)
             .inspect_err(|_| self.open = false)?;
         self.next_frame = (self.next_frame + self.frame_interval).max(Instant::now());
         Ok(())
@@ -852,9 +865,7 @@ impl Term {
     }
 
     /// Hands a frame and its text to the writer.
-    fn present(&mut self, canvas: &[u32], layout: Layout, text: Vec<u8>) -> io::Result<()> {
-        let mut pixels = std::mem::take(&mut lock_queue(&self.queue).spare);
-        canvas.clone_into(&mut pixels);
+    fn present(&mut self, pixels: Vec<u32>, layout: Layout, text: Vec<u8>) -> io::Result<()> {
         self.send(Job::Frame {
             pixels,
             layout,

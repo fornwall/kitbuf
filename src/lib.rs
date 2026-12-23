@@ -313,7 +313,7 @@ impl Window {
         let window = self.inner_mut()?;
         pixels::copy(pixels, window, rgba)?;
         let py = pixels.py();
-        let result = wait(py, || window.try_present())?;
+        let result = wait(py, || window.try_present(false))?;
         if result.is_err() {
             self.close(py);
         }
