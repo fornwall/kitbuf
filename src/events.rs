@@ -1,5 +1,10 @@
 use kitbuf_core::{Button, Key, KeyState, MouseKind};
-use pyo3::{exceptions::PyValueError, intern, prelude::*, types::PyFloat};
+use pyo3::{
+    exceptions::PyValueError,
+    intern,
+    prelude::*,
+    types::{PyFloat, PyString, PyTuple},
+};
 
 /// Modifier keys held during a key or mouse event.
 ///
@@ -152,70 +157,34 @@ pub enum Event {
 #[pymethods]
 impl Event {
     /// The constructor call, with each field as a keyword argument.
-    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
-        // Python quotes and escapes the strings. It formats the floats too:
-        // Rust's float formatting would add about 29 KB to the binary.
-        let str_repr = |value: Option<&str>| -> PyResult<_> { value.into_pyobject(py)?.repr() };
-        let float_repr = |value: f32| -> PyResult<_> {
-            // The f64 holding an f32 can take 17 digits. Show the fewest that
-            // read back as the same f32, as Python's repr does for its floats.
-            let float = py.get_type::<PyFloat>();
-            for digits in 1..=9 {
-                let short = float.call1((intern!(py, "%.*g").rem((digits, value))?,))?;
-                if short.extract::<f32>()? == value {
-                    return short.repr();
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        let (py, slf) = (slf.py(), slf.as_any());
+        let variant = slf.get_type();
+        let mut repr = variant.qualname()?.to_string() + "(";
+        for name in variant.getattr("__match_args__")?.cast::<PyTuple>()? {
+            let mut value = slf.getattr(name.cast::<PyString>()?)?;
+            if value.is_instance_of::<PyFloat>() {
+                // The f64 holding an f32 can take 17 digits. Show the fewest that
+                // read back as the same f32, as Python's repr does for its floats.
+                // Rust's float formatting would add about 29 KB to the binary.
+                let stored: f32 = value.extract()?;
+                for digits in 1..=9 {
+                    let short = intern!(py, "%.*g").rem((digits, &value))?;
+                    let short = py.get_type::<PyFloat>().call1((short,))?;
+                    if short.extract::<f32>()? == stored {
+                        value = short;
+                        break;
+                    }
                 }
             }
-            float.call1((value,))?.repr() // NaN
-        };
-        let bool_repr = |value: bool| if value { "True" } else { "False" };
-        Ok(match self {
-            Self::Redraw {} => "Event.Redraw()".into(),
-            Self::Wake {} => "Event.Wake()".into(),
-            Self::Resize { width, height } => {
-                format!("Event.Resize(width={width}, height={height})")
+            if !repr.ends_with('(') {
+                repr += ", ";
             }
-            Self::Focus { focused } => format!("Event.Focus(focused={})", bool_repr(*focused)),
-            Self::Dialog { ok } => format!("Event.Dialog(ok={})", bool_repr(*ok)),
-            Self::KeyDown {
-                key,
-                repeat,
-                text,
-                mods,
-            } => format!(
-                "Event.KeyDown(key={}, repeat={}, text={}, mods={})",
-                str_repr(Some(key))?,
-                bool_repr(*repeat),
-                str_repr(text.as_deref())?,
-                mods.__repr__(),
-            ),
-            Self::KeyUp { key, mods } => format!(
-                "Event.KeyUp(key={}, mods={})",
-                str_repr(Some(key))?,
-                mods.__repr__(),
-            ),
-            Self::Mouse {
-                kind,
-                x,
-                y,
-                col,
-                row,
-                button,
-                dx,
-                dy,
-                mods,
-            } => format!(
-                "Event.Mouse(kind={}, x={}, y={}, col={col}, row={row}, button={}, dx={}, dy={}, \
-                 mods={})",
-                str_repr(Some(kind))?,
-                float_repr(*x)?,
-                float_repr(*y)?,
-                str_repr(button.as_deref())?,
-                float_repr(*dx)?,
-                float_repr(*dy)?,
-                mods.__repr__(),
-            ),
-        })
+            repr += &name.to_string();
+            repr += "=";
+            repr += &value.repr()?.to_string();
+        }
+        Ok(repr + ")")
     }
 }
 
