@@ -396,6 +396,10 @@ fn key_text(field: &str) -> Option<String> {
 }
 
 const fn mouse(code: u32, x: i32, y: i32, release: bool) -> Option<Input> {
+    if code & 256 != 0 {
+        // Kitty reports the pointer leaving the window, without a valid position.
+        return None;
+    }
     let mods = Mods {
         shift: code & 4 != 0,
         alt: code & 8 != 0,
@@ -594,7 +598,7 @@ mod tests {
 
     #[test]
     fn mouse() {
-        let out = parse(b"\x1b[<0;100;200M\x1b[<0;100;200m\x1b[<35;5;6M\x1b[<65;1;1M\x1b[<18;1;1M\x1b[<0;-7;-11m");
+        let out = parse(b"\x1b[<0;100;200M\x1b[<0;100;200m\x1b[<35;5;6M\x1b[<65;1;1M\x1b[<18;1;1M\x1b[<0;-7;-11m\x1b[<288;0;0M");
         let events: Vec<_> = out
             .iter()
             .map(|i| match i {
