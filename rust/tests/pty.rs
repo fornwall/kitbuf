@@ -133,6 +133,10 @@ fn idle_window_waits_for_input() {
         !term.wrote(0, b"\x1b[?1016h"),
         "keep the negotiated mouse format"
     );
+    assert!(
+        term.wrote(0, b"\x1b[0m\x1b[2J"),
+        "clear without the background color a shell left"
+    );
 
     // Without input, the first frame is the only one.
     term.run_for(Duration::from_secs(1));
