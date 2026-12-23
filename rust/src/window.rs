@@ -100,8 +100,8 @@ pub struct Window {
     dialog: Option<Dialog>,
     /// Events for [`Window::next_event`] to return.
     events: VecDeque<Event>,
-    /// Keys held down, in a list as there are only ever a few.
-    keys: Vec<Key>,
+    /// Keys held down with their numbers, in a list as there are only ever a few.
+    keys: Vec<(Key, u32)>,
     /// Whether the terminal has taken the keyboard flags. Keys typed before
     /// come in the legacy encoding, which reports no releases.
     kitty_keys: bool,
@@ -357,7 +357,7 @@ impl Window {
     /// Whether a key is held down.
     #[must_use]
     pub fn is_key_down(&self, key: Key) -> bool {
-        self.keys.contains(&key)
+        self.keys.iter().any(|&(held, _)| held == key)
     }
 
     /// The last known mouse position on the canvas, in canvas pixels.
@@ -489,16 +489,17 @@ impl Window {
 
     fn handle(&mut self, input: Input) {
         let event = match input {
-            Input::Key(_) if !self.kitty_keys => return,
-            Input::Key(key) => {
+            Input::Key(..) if !self.kitty_keys => return,
+            Input::Key(key, number) => {
+                let pressed = (key.key, number);
                 if key.state == KeyState::Release {
-                    self.keys.retain(|&k| k != key.key);
+                    self.keys.retain(|&k| k != pressed);
                 } else if key.mods.ctrl && key.key == Key::Char('c') {
                     // Ctrl+c closes the window.
                     self.open = false;
                     return;
-                } else if !self.keys.contains(&key.key) {
-                    self.keys.push(key.key);
+                } else if !self.keys.contains(&pressed) {
+                    self.keys.push(pressed);
                 }
                 Event::Key(key)
             }

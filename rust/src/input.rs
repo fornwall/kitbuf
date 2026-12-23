@@ -189,7 +189,9 @@ pub(crate) struct RawMouse {
 /// Something parsed from the terminal: user input or a reply to a query.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Input {
-    Key(KeyEvent),
+    /// A key event, and the number that tells apart the keys with the same
+    /// [`Key`], such as left and right shift.
+    Key(KeyEvent, u32),
     Mouse(RawMouse),
     Focus(bool),
     /// Terminal size, from an in-band resize report (mode 2048) or polling.
@@ -351,9 +353,10 @@ fn csi_input(prefix: Option<u8>, params: &[u8], intermediates: &[u8], fin: u8) -
         (None, [], b'O') => Some(Input::Focus(false)),
         (None, [], _) => {
             let first = params.next()?;
+            let number = first_number(first);
             let mut key = match fin {
-                b'u' => kitty_code(first_number(first)?),
-                b'~' => tilde_key(first_number(first)?)?,
+                b'u' => kitty_code(number?),
+                b'~' => tilde_key(number?)?,
                 _ => letter_key(fin)?,
             };
             let (mods, state) = mods_and_state(params.next().unwrap_or_default());
@@ -372,12 +375,13 @@ fn csi_input(prefix: Option<u8>, params: &[u8], intermediates: &[u8], fin: u8) -
             } else {
                 None
             };
-            Some(Input::Key(KeyEvent {
+            let event = KeyEvent {
                 key,
                 mods,
                 state,
                 text,
-            }))
+            };
+            Some(Input::Key(event, number.unwrap_or(1)))
         }
         _ => None,
     }
@@ -592,7 +596,7 @@ mod tests {
         let keys: Vec<_> = out
             .iter()
             .map(|i| match i {
-                Input::Key(k) => (k.key, k.mods, k.state, k.text.as_deref()),
+                Input::Key(k, _) => (k.key, k.mods, k.state, k.text.as_deref()),
                 other => panic!("expected key, got {other:?}"),
             })
             .collect();

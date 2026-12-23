@@ -60,8 +60,16 @@ fn animated_window_keeps_drawing() {
 fn legacy_keys_are_dropped_and_batched_input_dispatched_in_order() {
     if std::env::var_os(CHILD_ENV).is_some() {
         let mut window = Window::open(WindowOptions::default()).expect("open window");
-        let key = Key::Char('a');
-        for down in [true, false] {
+        let (a, shift) = (Key::Char('a'), Key::Shift);
+        // Shift is held until both shift keys are up.
+        for (key, down) in [
+            (a, true),
+            (a, false),
+            (shift, true),
+            (shift, true),
+            (shift, true),
+            (shift, false),
+        ] {
             assert!(
                 matches!(next_input(&mut window), Some(Event::Key(k)) if k.key == key),
                 "expected the key after the keyboard flags"
@@ -112,7 +120,7 @@ fn legacy_keys_are_dropped_and_batched_input_dispatched_in_order() {
     // query, which the press, its release and 'y' share a read with. The
     // following resizes omit pixel dimensions for one axis, then both.
     replies[0].1 =
-        b"\x1b[C\x1b[?0u\x1b[97u\x1b[97;1:3u\x1b[121u\x1b[48;28;90;644;0t\x1b[48;28;70;0;0t\x1b[<0;0;0M\x1b[<0;-4;650m";
+        b"\x1b[C\x1b[?0u\x1b[97u\x1b[97;1:3u\x1b[57441;2u\x1b[57447;2u\x1b[57441;2:3u\x1b[57447;1:3u\x1b[121u\x1b[48;28;90;644;0t\x1b[48;28;70;0;0t\x1b[<0;0;0M\x1b[<0;-4;650m";
     let mut term = FakeTerminal::start_with(
         "legacy_keys_are_dropped_and_batched_input_dispatched_in_order",
         replies,
