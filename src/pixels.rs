@@ -8,7 +8,10 @@ use pyo3::{
 
 /// Copy while attached to Python. The exporter can release or reuse its storage
 /// as soon as this returns, including while kitbuf waits for the terminal.
-pub fn copy(pixels: &Bound<'_, PyAny>, window: &mut Window) -> PyResult<()> {
+///
+/// With `rgba`, the bytes of a pixel are red, green, blue and alpha. Otherwise
+/// they are a native-endian 0x00RRGGBB word.
+pub fn copy(pixels: &Bound<'_, PyAny>, window: &mut Window, rgba: bool) -> PyResult<()> {
     let buffer = match PyUntypedBuffer::get(pixels) {
         Ok(buffer) => buffer,
         // PyO3 refuses exports without strides, which ctypes arrays leave out.
@@ -51,30 +54,24 @@ pub fn copy(pixels: &Bound<'_, PyAny>, window: &mut Window) -> PyResult<()> {
         )));
     }
 
-    // SAFETY: A C-contiguous buffer holds its `size` bytes from `buf_ptr` on,
-    // and the exclusively borrowed canvas has as many. A byte copy needs no
-    // alignment, so unaligned uint32 exporters work, and all bit patterns
-    // are valid u32 values.
-    unsafe {
-        std::ptr::copy_nonoverlapping(
-            buffer.buf_ptr().cast::<u8>(),
-            canvas.as_mut_ptr().cast::<u8>(),
-            size,
-        );
+    // SAFETY: A C-contiguous buffer holds its `size` bytes, as many as the
+    // canvas, from `buf_ptr` on. Byte arrays need no alignment, so unaligned
+    // uint32 exporters work.
+    let pixels =
+        unsafe { std::slice::from_raw_parts(buffer.buf_ptr().cast::<[u8; 4]>(), canvas.len()) };
+    for (dst, &src) in canvas.iter_mut().zip(pixels) {
+        *dst = if rgba {
+            // The bytes red, green, blue and alpha as 0xAABBGGRR on any platform.
+            let rgba = u32::from_le_bytes(src);
+            // Swap red and blue and clear alpha. u32::from_be_bytes([0, r, g, b])
+            // takes 4 times as long at 960x540, as x86-64 without SSSE3 has no
+            // byte shuffle.
+            (rgba.rotate_left(16) & 0x00FF_00FF) | (rgba & 0x0000_FF00)
+        } else {
+            u32::from_ne_bytes(src)
+        };
     }
     Ok(())
-}
-
-/// Converts pixels whose bytes in memory are red, green, blue and alpha to
-/// native-endian 0x00RRGGBB words, in place.
-pub fn rgba_to_native(pixels: &mut [u32]) {
-    for pixel in pixels {
-        // The bytes red, green, blue and alpha as 0xAABBGGRR on any platform.
-        let rgba = u32::from_le_bytes(pixel.to_ne_bytes());
-        // Swap red and blue and clear alpha. Without SSSE3, x86-64 has no byte
-        // shuffle, and u32::from_be_bytes([0, r, g, b]) runs 1.7 times as long.
-        *pixel = (rgba.rotate_left(16) & 0x00FF_00FF) | (rgba & 0x0000_FF00);
-    }
 }
 
 fn native_endian(format: &[u8]) -> bool {

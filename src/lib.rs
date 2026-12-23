@@ -294,7 +294,7 @@ impl Window {
     ///   red and unused, as in Pycairo's RGB24 and Skia's BGRA8888 surfaces.
     /// - `"rgba"`: the bytes red, green, blue and alpha, as in Matplotlib's
     ///   `buffer_rgba()` and NumPy arrays of Pillow or imageio images. Alpha
-    ///   is ignored. Converting the pixels costs a pass over the frame.
+    ///   is ignored.
     ///
     /// Raises `TypeError` for other element types or byte orders, `BufferError`
     /// for a buffer that is not C-contiguous, and `ValueError` when the shape
@@ -311,12 +311,8 @@ impl Window {
             }
         };
         let window = self.inner_mut()?;
-        pixels::copy(pixels, window)?;
+        pixels::copy(pixels, window, rgba)?;
         let py = pixels.py();
-        if rgba {
-            // Once, before a wait that signals may interrupt and resume.
-            py.detach(|| pixels::rgba_to_native(window.pixels()));
-        }
         let result = wait(py, || window.try_present())?;
         if result.is_err() {
             self.close(py);

@@ -344,7 +344,7 @@ class Window:
           red and unused, as in Pycairo's RGB24 and Skia's BGRA8888 surfaces.
         - `"rgba"`: the bytes red, green, blue and alpha, as in Matplotlib's
           `buffer_rgba()` and NumPy arrays of Pillow or imageio images. Alpha
-          is ignored. Converting the pixels costs a pass over the frame.
+          is ignored.
 
         Raises `TypeError` for other element types or byte orders, `BufferError`
         for a buffer that is not C-contiguous, and `ValueError` when the shape
