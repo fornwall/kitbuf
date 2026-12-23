@@ -12,15 +12,9 @@ use pyo3::{
 /// With `rgba`, the bytes of a pixel are red, green, blue and alpha. Otherwise
 /// they are a native-endian 0x00RRGGBB word.
 pub fn copy(pixels: &Bound<'_, PyAny>, window: &mut Window, rgba: bool) -> PyResult<()> {
-    let buffer = match PyUntypedBuffer::get(pixels) {
-        Ok(buffer) => buffer,
-        // PyO3 refuses exports without strides, which ctypes arrays leave out.
-        // A memoryview fills them in.
-        Err(error) if error.is_instance_of::<PyBufferError>(pixels.py()) => {
-            PyUntypedBuffer::get(PyMemoryView::from(pixels)?.as_any())?
-        }
-        Err(error) => return Err(error),
-    };
+    // PyO3 refuses exports without strides, which ctypes arrays leave out. A
+    // memoryview fills them in.
+    let buffer = PyUntypedBuffer::get(PyMemoryView::from(pixels)?.as_any())?;
     if !buffer.is_c_contiguous() {
         return Err(PyBufferError::new_err("pixels must be C-contiguous"));
     }
