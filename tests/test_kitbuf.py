@@ -471,7 +471,9 @@ class WindowTests(unittest.TestCase):
                     window.present(array("f", [0.0] * 8))
                 with self.assertRaises(TypeError):
                     window.present((ctypes.c_uint32.__ctype_be__ * 8)())
-                with self.assertRaises(ValueError):
+                # Shaped (width, height) rather than (height, width).
+                message = "expected 2 rows of 4 pixels (32 bytes), got shape [4, 2] (32 bytes)"
+                with self.assertRaisesRegex(ValueError, f"^{re.escape(message)}$"):
                     window.present(memoryview(bytes(32)).cast("I", (4, 2)))
                 with self.assertRaisesRegex(ValueError, "^order must be either 'bgra' or 'rgba'$"):
                     window.present(bytes(32), order="argb")

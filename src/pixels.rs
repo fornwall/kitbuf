@@ -48,7 +48,7 @@ pub fn copy(buffer: &PyUntypedBuffer, window: &mut Window, rgba: bool) -> PyResu
     let size = size_of_val(canvas);
     if !shape_ok || buffer.len_bytes() != size {
         return Err(PyValueError::new_err(format!(
-            "expected {width} by {height} pixels ({size} bytes), got shape {shape:?} ({} bytes)",
+            "expected {height} rows of {width} pixels ({size} bytes), got shape {shape:?} ({} bytes)",
             buffer.len_bytes()
         )));
     }
