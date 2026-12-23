@@ -18,7 +18,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kitbuf::{Event, Key, Waker, Window, WindowOptions};
+use kitbuf::{Event, Key, KeyState, Waker, Window, WindowOptions};
 
 /// Set for the child process, which opens the window.
 const CHILD_ENV: &str = "KITBUF_TEST_CHILD";
@@ -61,18 +61,20 @@ fn legacy_keys_are_dropped_and_batched_input_dispatched_in_order() {
     if std::env::var_os(CHILD_ENV).is_some() {
         let mut window = Window::open(WindowOptions::default()).expect("open window");
         let (a, shift) = (Key::Char('a'), Key::Shift);
-        // Shift is held until both shift keys are up.
-        for (key, down) in [
-            (a, true),
-            (a, false),
-            (shift, true),
-            (shift, true),
-            (shift, true),
-            (shift, false),
+        // The second press of a, as from Ghostty on Linux, is a repeat. Shift is
+        // held until both shift keys are up.
+        for (key, state, down) in [
+            (a, KeyState::Press, true),
+            (a, KeyState::Repeat, true),
+            (a, KeyState::Release, false),
+            (shift, KeyState::Press, true),
+            (shift, KeyState::Press, true),
+            (shift, KeyState::Release, true),
+            (shift, KeyState::Release, false),
         ] {
             assert!(
-                matches!(next_input(&mut window), Some(Event::Key(k)) if k.key == key),
-                "expected the key after the keyboard flags"
+                matches!(next_input(&mut window), Some(Event::Key(k)) if (k.key, k.state) == (key, state)),
+                "expected {state:?} of {key:?} after the keyboard flags"
             );
             assert_eq!(window.is_key_down(key), down, "key state at this event");
         }
@@ -117,10 +119,10 @@ fn legacy_keys_are_dropped_and_batched_input_dispatched_in_order() {
     }
     let mut replies = REPLIES;
     // A key in the legacy encoding precedes the reply to the keyboard flags
-    // query, which the press, its release and 'y' share a read with. The
+    // query, which the presses, their release and 'y' share a read with. The
     // following resizes omit pixel dimensions for one axis, then both.
     replies[0].1 =
-        b"\x1b[C\x1b[?0u\x1b[97u\x1b[97;1:3u\x1b[57441;2u\x1b[57447;2u\x1b[57441;2:3u\x1b[57447;1:3u\x1b[121u\x1b[48;28;90;644;0t\x1b[48;28;70;0;0t\x1b[<0;0;0M\x1b[<0;-4;650m";
+        b"\x1b[C\x1b[?0u\x1b[97u\x1b[97u\x1b[97;1:3u\x1b[57441;2u\x1b[57447;2u\x1b[57441;2:3u\x1b[57447;1:3u\x1b[121u\x1b[48;28;90;644;0t\x1b[48;28;70;0;0t\x1b[<0;0;0M\x1b[<0;-4;650m";
     let mut term = FakeTerminal::start_with(
         "legacy_keys_are_dropped_and_batched_input_dispatched_in_order",
         replies,

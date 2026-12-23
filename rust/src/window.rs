@@ -492,7 +492,7 @@ impl Window {
     fn handle(&mut self, input: Input) {
         let event = match input {
             Input::Key(..) if !self.kitty_keys => return,
-            Input::Key(key, number) => {
+            Input::Key(mut key, number) => {
                 let pressed = (key.key, number);
                 if key.state == KeyState::Release {
                     self.keys.retain(|&k| k != pressed);
@@ -500,7 +500,10 @@ impl Window {
                     // Ctrl+c closes the window.
                     self.open = false;
                     return;
-                } else if !self.keys.contains(&pressed) {
+                } else if self.keys.contains(&pressed) {
+                    // Ghostty on Linux reports repeats as presses.
+                    key.state = KeyState::Repeat;
+                } else {
                     self.keys.push(pressed);
                 }
                 Event::Key(key)
