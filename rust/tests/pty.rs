@@ -87,6 +87,17 @@ fn legacy_keys_are_dropped_and_batched_input_dispatched_in_order() {
             };
             assert_eq!((mouse.x, mouse.y, mouse.col, mouse.row), position);
         }
+        window.set_scale(4);
+        assert_eq!(
+            window.mouse_position(),
+            Some((-1.0, 162.5)),
+            "the pointer stays where it is on screen"
+        );
+        let (width, height) = (175, 161);
+        assert_eq!(
+            next_input(&mut window),
+            Some(Event::Resize { width, height })
+        );
         window.request_redraw();
         assert_eq!(
             window.next_event().expect("the terminal works"),

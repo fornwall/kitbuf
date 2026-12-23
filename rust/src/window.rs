@@ -332,8 +332,14 @@ impl Window {
 
     /// Changes the size of a canvas pixel, resizing the canvas.
     pub fn set_scale(&mut self, scale: u32) {
+        let (width, height) = self.size();
         self.scale = scale.max(1);
         self.update_canvas();
+        // The pointer stays where it is on screen.
+        if let Some((x, y)) = &mut self.mouse {
+            *x *= self.width as f32 / width as f32;
+            *y *= self.height as f32 / height as f32;
+        }
     }
 
     /// Whether the frame rate counter is shown.
