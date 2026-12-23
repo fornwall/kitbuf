@@ -294,15 +294,18 @@ impl Dialog {
         }
     }
 
+    /// Centers the box. If it is larger than the screen, the start of the
+    /// message and the buttons stay visible.
     fn layout(&self, cols: u16, rows: u16) -> DialogLayout {
-        let col = (i32::from(cols) - self.width) / 2;
-        let row = (i32::from(rows) - self.height) / 2;
-        let cancel = col + self.width - 3 - CANCEL.len() as i32;
+        let (cols, rows) = (i32::from(cols), i32::from(rows));
+        let col = ((cols - self.width) / 2).max(-3);
+        let row = ((rows - self.height) / 2).max(-2);
+        let cancel = (col + self.width - 3).min(cols) - CANCEL.len() as i32;
         let ok = cancel - 2 - OK.len() as i32;
         DialogLayout {
             col,
             row,
-            button_row: row + self.height - 3,
+            button_row: (row + self.height - 3).min(rows - 1),
             buttons: [(ok, OK, true), (cancel, CANCEL, false)],
         }
     }
@@ -441,33 +444,27 @@ mod tests {
     }
 
     #[test]
-    fn dialog_cells_clip_to_the_screen() {
-        let mut overlay = Overlay::default();
-        let dialog = Dialog::new("One\r\nTwo");
-        overlay.reset(24, 8);
-        dialog.draw(&mut overlay);
-        let line = |row: usize| {
-            overlay.lines[row]
-                .cur
-                .iter()
-                .map(|cell| cell.ch)
-                .collect::<String>()
+    fn dialog_fits_the_screen() {
+        let draw = |message, cols, rows| {
+            let mut overlay = Overlay::default();
+            overlay.reset(cols, rows);
+            Dialog::new(message).draw(&mut overlay);
+            overlay
         };
-        assert_eq!(line(0), "╭──────────────────────╮");
-        assert_eq!(line(3), "│  Two                 │");
-        assert_eq!(line(7), "╰──────────────────────╯");
+        let line = |overlay: &Overlay, row: usize| {
+            let cells = overlay.lines[row].cur.iter();
+            cells.map(|cell| cell.ch).collect::<String>()
+        };
+        let overlay = draw("One\r\nTwo", 24, 8);
+        assert_eq!(line(&overlay, 0), "╭──────────────────────╮");
+        assert_eq!(line(&overlay, 3), "│  Two                 │");
+        assert_eq!(line(&overlay, 7), "╰──────────────────────╯");
         assert_eq!(overlay.lines[5].cur[3].style.attrs, BOLD, "OK has focus");
 
-        overlay.reset(4, 2);
-        dialog.draw(&mut overlay);
-        assert!(
-            overlay
-                .lines
-                .iter()
-                .flat_map(|line| &line.cur)
-                .all(|cell| cell.ch == ' ' && cell.style.bg == Some(DIALOG_BG)),
-            "only the interior is visible"
-        );
+        // The start of a large message and the buttons stay visible.
+        let overlay = draw("Wider than the screen\n2\n3\nTaller", 20, 4);
+        assert_eq!(line(&overlay, 0), "Wider than the scree");
+        assert_eq!(line(&overlay, 3), "Ta   OK      Cancel ");
     }
 
     #[test]
