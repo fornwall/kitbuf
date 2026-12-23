@@ -459,6 +459,7 @@ const fn letter_key(fin: u8) -> Option<Key> {
         b'B' => Key::Down,
         b'C' => Key::Right,
         b'D' => Key::Left,
+        b'E' => Key::Other(57427), // Keypad 5 without Num Lock.
         b'F' => Key::End,
         b'H' => Key::Home,
         b'P' => Key::F(1),
@@ -570,6 +571,9 @@ mod tests {
             ("\x1b[3~", (Key::Delete, NONE, Press, None)),
             ("\x1b[15;1:3~", (Key::F(5), NONE, Release, None)),
             ("\x1b[A", (Key::Up, NONE, Press, None)),
+            // Keypad 5 without Num Lock, in kitty and in Ghostty.
+            ("\x1b[E", (Key::Other(57427), NONE, Press, None)),
+            ("\x1b[57427u", (Key::Other(57427), NONE, Press, None)),
             // Bytes outside escape sequences, such as pasted text, are not keys.
             ("Å\r\x03\x1bb\x1b[98u", (Key::Char('b'), NONE, Press, None)),
             // An unfinished OSC is abandoned when a new escape sequence starts.
