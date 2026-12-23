@@ -154,6 +154,8 @@ pub(crate) struct Overlay {
     rows: u16,
     // Allocate cells only for rows that receive text.
     lines: Vec<Line>,
+    /// The style last sent, which the terminal keeps between frames.
+    style: Option<Style>,
 }
 
 #[derive(Debug, Default)]
@@ -177,8 +179,9 @@ impl Overlay {
         }
     }
 
-    /// Forgets what is on screen, for after it was cleared.
+    /// Forgets what is on screen, for after it was cleared and its style reset.
     pub(crate) fn forget_screen(&mut self) {
+        self.style = None;
         for line in &mut self.lines {
             line.prev.clear();
         }
@@ -220,7 +223,6 @@ impl Overlay {
     /// Appends the escape sequences turning last frame's text into this frame's, then clears.
     pub(crate) fn flush(&mut self) -> Vec<u8> {
         let mut out = Vec::new();
-        let mut style = None;
         for (row, Line { cur, prev }) in self.lines.iter_mut().enumerate() {
             if cur == prev {
                 cur.clear();
@@ -236,18 +238,15 @@ impl Overlay {
                 if !adjacent {
                     write!(out, "\x1b[{};{}H", row + 1, col + 1).ok();
                 }
-                if style != Some(cell.style) {
+                if self.style != Some(cell.style) {
                     cell.style.sgr(&mut out);
-                    style = Some(cell.style);
+                    self.style = Some(cell.style);
                 }
                 out.extend_from_slice(cell.ch.encode_utf8(&mut [0; 4]).as_bytes());
                 adjacent = true;
             }
             std::mem::swap(cur, prev);
             cur.clear();
-        }
-        if style.is_some() {
-            out.extend_from_slice(b"\x1b[0m");
         }
         out
     }
@@ -398,14 +397,16 @@ mod tests {
         let red = |text| Text::new(text).fg(0xff_0000);
         overlay.put(-2, 1, red("abcdefgh"));
         overlay.put(0, 2, red("off screen"));
-        assert_eq!(overlay.flush(), b"\x1b[2;1H\x1b[0;38;2;255;0;0mcdef\x1b[0m");
+        assert_eq!(overlay.flush(), b"\x1b[2;1H\x1b[0;38;2;255;0;0mcdef");
 
         overlay.put(0, 1, red("cdef"));
         assert!(overlay.flush().is_empty(), "same visible cells");
-        overlay.put(0, 1, red("cde"));
+        overlay.put(0, 1, red("cxef"));
+        assert_eq!(overlay.flush(), b"\x1b[2;2Hx", "the style is still set");
+        overlay.put(0, 1, red("cxe"));
         assert_eq!(
             overlay.flush(),
-            b"\x1b[2;4H\x1b[0m \x1b[0m",
+            b"\x1b[2;4H\x1b[0m ",
             "erase the removed cell"
         );
     }
@@ -419,7 +420,7 @@ mod tests {
             overlay.put(0, 1, Text::new("y"));
         };
         put(&mut overlay);
-        let draw = b"\x1b[1;4H\x1b[0mx\x1b[2;1Hy\x1b[0m";
+        let draw = b"\x1b[1;4H\x1b[0mx\x1b[2;1Hy";
         assert_eq!(
             overlay.flush(),
             draw,
@@ -439,7 +440,7 @@ mod tests {
             draw,
             "redraw pending text after a screen clear"
         );
-        assert_eq!(overlay.flush(), b"\x1b[1;4H\x1b[0m \x1b[2;1H \x1b[0m");
+        assert_eq!(overlay.flush(), b"\x1b[1;4H \x1b[2;1H ");
         assert!(overlay.flush().is_empty(), "both rows have been erased");
     }
 

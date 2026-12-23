@@ -158,7 +158,7 @@ impl Renderer {
             self.prev.clear();
             self.prev.resize(pixels.len(), 0);
             let (blank, _) = png(&self.prev, width, Rect::full(width, height), NONE, None);
-            out.extend_from_slice(b"\x1b[2J\x1b[H");
+            out.extend_from_slice(b"\x1b[0m\x1b[2J\x1b[H");
             write!(
                 out,
                 "\x1b_Ga=T,i={CANVAS_ID},p=1,f=100,c={cols},r={rows},C=1,z={Z_INDEX},q=2"
@@ -605,7 +605,10 @@ mod tests {
         let mut out = Vec::new();
         renderer.frame(pixels.clone(), layout, &mut out);
         let placement = str::from_utf8(&out).expect("ASCII");
-        assert!(placement.contains("a=T,"), "first frame places the image");
+        assert!(
+            placement.contains("\x1b[0m\x1b[2J\x1b[H\x1b_Ga=T,"),
+            "first frame resets the style of the text and places the image"
+        );
         assert!(
             !placement.contains("a=f,"),
             "the new image is already black"
