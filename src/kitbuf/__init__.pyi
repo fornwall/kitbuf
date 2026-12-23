@@ -333,6 +333,10 @@ class Window:
     def present(self, pixels: Buffer, *, order: PixelOrder = "bgra") -> None:
         """Show a full frame from a C-contiguous buffer, in row order from the top left.
 
+        Call it on `Event.Redraw`. At other times, it first waits for the frame
+        rate limit and for the terminal to catch up with earlier frames. If input
+        or a wake ends that wait, the frame is skipped and a redraw requested.
+
         Pass native-endian uint32 pixels shaped `(height, width)` or
         `(width * height,)`. Byte buffers can be flat or shaped
         `(height, width * 4)` or `(height, width, 4)`. Wait for this call to
