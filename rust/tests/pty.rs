@@ -622,6 +622,36 @@ fn wake_stalled() {
     waker.wake();
 }
 
+#[test]
+fn input_that_arrives_with_a_wake_comes_after_it() {
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let mut window = Window::open(WindowOptions::default()).expect("open window");
+        assert!(
+            matches!(next_input(&mut window), Some(Event::Key(_))),
+            "expected the first key"
+        );
+        window.present().expect("the frame is presented");
+        // The key sent with the frame's acknowledgement is there by the wake.
+        thread::sleep(Duration::from_millis(100));
+        window.waker().wake();
+        assert_eq!(next_input(&mut window), Some(Event::Wake));
+        window.dialog("Continue?");
+        assert_eq!(
+            next_input(&mut window),
+            Some(Event::Dialog { ok: true }),
+            "the dialog opened on the wake takes the key"
+        );
+        while next_input(&mut window).is_some() {}
+        return;
+    }
+    let mut replies = REPLIES;
+    replies[0].1 = b"\x1b[?0u\x1b[97u";
+    replies[4].1 = b"\x1b[0n\x1b[121u"; // The 'y' key.
+    let mut term =
+        FakeTerminal::start_with("input_that_arrives_with_a_wake_comes_after_it", replies);
+    term.close();
+}
+
 /// Wakes the window from a new thread after `delay`.
 fn wake_after(waker: Waker, delay: Duration) -> thread::JoinHandle<()> {
     thread::spawn(move || {

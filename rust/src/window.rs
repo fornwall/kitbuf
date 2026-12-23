@@ -484,19 +484,17 @@ impl Window {
     /// Reads and handles input, waiting up to `timeout` for some to arrive
     /// or for a wake.
     fn wait_input(&mut self, timeout: Duration) -> io::Result<()> {
-        if self.term.pending.is_empty() {
-            let woken = self.term.wait_input(timeout, &self.wake).inspect_err(|e| {
+        let woken = self.term.pending.is_empty()
+            && self.term.wait_input(timeout, &self.wake).inspect_err(|e| {
                 if e.kind() != io::ErrorKind::Interrupted {
                     self.open = false;
                 }
             })?;
-            if woken {
-                self.events.push_back(Event::Wake);
-            }
-        }
-        // Dispatch one input at a time so the application can respond to it
-        // (for example, open a dialog) before the next input in the same read.
-        if let Some(input) = self.term.pending.pop_front() {
+        // Dispatch one wake or input at a time so the application can respond
+        // to it (for example, open a dialog) before the input read with it.
+        if woken {
+            self.events.push_back(Event::Wake);
+        } else if let Some(input) = self.term.pending.pop_front() {
             self.handle(input);
         }
         Ok(())
