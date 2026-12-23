@@ -280,8 +280,11 @@ fn key_name(key: Key) -> String {
 
 pub fn parse_key(name: &str) -> PyResult<Key> {
     let mut chars = name.chars();
-    if let (Some(c), None) = (chars.next(), chars.next()) {
-        // Input lowercases character keys like this, so no other is ever held.
+    // Events name the unshifted key, and control characters by the key's name.
+    // No uppercase or control character is ever held.
+    if let (Some(c), None) = (chars.next(), chars.next())
+        && !c.is_control()
+    {
         let lower = c.to_lowercase().next().unwrap_or(c);
         if lower != c {
             return Err(PyValueError::new_err(format!(

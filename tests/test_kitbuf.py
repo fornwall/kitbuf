@@ -566,8 +566,10 @@ class WindowTests(unittest.TestCase):
                     window.is_key_down("A")
                 with self.assertRaisesRegex(ValueError, 'lowercase, as in "ä"'):
                     window.is_key_down("Ä")
-                with self.assertRaises(ValueError):
-                    window.is_key_down("esc")
+                # Tab is Keys.TAB, so "\t" is never held either.
+                for name in "esc", "\t":
+                    with self.assertRaisesRegex(ValueError, "unknown key"):
+                        window.is_key_down(name)
 
         fake_terminal.run(check)
 
