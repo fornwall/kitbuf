@@ -68,6 +68,8 @@ pub(crate) struct Layout {
     pub height: usize,
     pub cols: u16,
     pub rows: u16,
+    /// Whether to clear the screen and place the image anew.
+    pub place: bool,
 }
 
 /// Finishes a graphics command with up to 4096 base64 bytes per chunk.
@@ -115,7 +117,6 @@ fn delete(out: &mut Vec<u8>, id: u32) {
 /// Keeps track of the image on screen and turns frames into commands.
 #[derive(Debug)]
 pub(crate) struct Renderer {
-    layout: Option<Layout>,
     /// The last frame sent, used to find what changed.
     prev: Vec<u32>,
     threads: usize,
@@ -127,7 +128,6 @@ pub(crate) struct Renderer {
 impl Renderer {
     pub(crate) fn new() -> Self {
         Self {
-            layout: None,
             prev: Vec::new(),
             threads: crate::sys::cpus(),
             filters: [UP; MAX_BANDS],
@@ -148,13 +148,13 @@ impl Renderer {
             height,
             cols,
             rows,
+            place,
         } = layout;
-        if self.layout != Some(layout) {
+        if place {
             // Replace the canvas inside the synchronized update.
-            if self.layout.is_some() {
+            if !self.prev.is_empty() {
                 delete_canvas(out);
             }
-            self.layout = Some(layout);
             self.prev.clear();
             self.prev.resize(pixels.len(), 0);
             let (blank, _) = png(&self.prev, width, Rect::full(width, height), NONE, None);
@@ -593,11 +593,12 @@ mod tests {
 
     #[test]
     fn frames_send_only_changed_bands() {
-        let layout = Layout {
+        let mut layout = Layout {
             width: 8,
             height: 192,
             cols: 2,
             rows: 3,
+            place: true,
         };
         let mut renderer = Renderer::new();
         renderer.threads = 3;
@@ -614,6 +615,7 @@ mod tests {
             "the new image is already black"
         );
 
+        layout.place = false;
         pixels[4] = 0xff12_3456;
         pixels[130 * layout.width + 2] = 0x12_3456;
         out.clear();

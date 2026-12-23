@@ -95,7 +95,7 @@ pub struct Window {
     pixels: Vec<u32>,
     /// Text for the next frame, and what is on screen.
     overlay: Overlay,
-    /// The layout of the last frame presented.
+    /// The layout on the screen, or none if the image has to be placed anew.
     layout: Option<Layout>,
     dialog: Option<Dialog>,
     /// Events for [`Window::next_event`] to return.
@@ -442,14 +442,16 @@ impl Window {
         if let Some(dialog) = &self.dialog {
             dialog.draw(&mut self.overlay);
         }
-        let layout = Layout {
+        let mut layout = Layout {
             width: self.width,
             height: self.height,
             cols: self.size.cols,
             rows: self.size.rows,
+            place: false,
         };
         if self.layout.replace(layout) != Some(layout) {
             // A new image clears the screen, text included.
+            layout.place = true;
             self.overlay.forget_screen();
         }
         let text = self.overlay.flush();
@@ -575,7 +577,8 @@ impl Window {
         }
         self.size = size;
         self.update_canvas();
-        // The image is placed anew, which clears the screen.
+        // Resizing can move what is on the screen, and resizing back leaves it so.
+        self.layout = None;
         self.redraw = true;
     }
 

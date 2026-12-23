@@ -159,6 +159,36 @@ fn idle_window_waits_for_input() {
 }
 
 #[test]
+fn resizing_back_and_forth_clears_the_screen() {
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let mut window = Window::open(WindowOptions::default()).expect("open window");
+        window.text(0, 0, "old");
+        window.present().expect("a frame with text");
+        for width in [405, 400] {
+            assert_eq!(
+                next_input(&mut window),
+                Some(Event::Resize { width, height: 240 })
+            );
+        }
+        window.present().expect("a frame without text");
+        while window.next_event().expect("the terminal works").is_some() {}
+        return;
+    }
+    let mut term = FakeTerminal::start("resizing_back_and_forth_clears_the_screen");
+    let start = term.written.len();
+    term.pty
+        .write_all(b"\x1b[48;24;81;480;810t\x1b[48;24;80;480;800t")
+        .expect("resizes are written");
+    term.wait_for(Duration::from_secs(1), |t| t.frames == 2);
+    assert!(
+        term.wrote(start, b"\x1b[2J"),
+        "the old text stays:\n{}",
+        term.tail()
+    );
+    term.close();
+}
+
+#[test]
 fn overdue_frames_wait_for_terminal_progress() {
     if std::env::var_os(CHILD_ENV).is_some() {
         show_window(true);
