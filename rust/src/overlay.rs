@@ -228,22 +228,24 @@ impl Overlay {
                 cur.clear();
                 continue;
             }
-            let mut adjacent = false;
+            // The column of the cursor, once it is in this row.
+            let mut cursor = None;
             for col in 0..cur.len().max(prev.len()) {
                 let cell = cur.get(col).unwrap_or(&EMPTY);
                 if cell == prev.get(col).unwrap_or(&EMPTY) {
-                    adjacent = false;
                     continue;
                 }
-                if !adjacent {
+                if cursor.is_none() {
                     write!(out, "\x1b[{};{}H", row + 1, col + 1).ok();
+                } else if cursor != Some(col) {
+                    write!(out, "\x1b[{}G", col + 1).ok();
                 }
                 if self.style != Some(cell.style) {
                     cell.style.sgr(&mut out);
                     self.style = Some(cell.style);
                 }
                 out.extend_from_slice(cell.ch.encode_utf8(&mut [0; 4]).as_bytes());
-                adjacent = true;
+                cursor = Some(col + 1);
             }
             std::mem::swap(cur, prev);
             cur.clear();
@@ -408,6 +410,12 @@ mod tests {
             overlay.flush(),
             b"\x1b[2;4H\x1b[0m ",
             "erase the removed cell"
+        );
+        overlay.put(0, 1, red("axb"));
+        assert_eq!(
+            overlay.flush(),
+            b"\x1b[2;1H\x1b[0;38;2;255;0;0ma\x1b[3Gb",
+            "stay in the row"
         );
     }
 
