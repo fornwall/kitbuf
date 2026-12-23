@@ -131,9 +131,9 @@ pub struct Mods {
 pub struct MouseEvent {
     /// What happened.
     pub kind: MouseKind,
-    /// Horizontal canvas position in pixels (fractional when scaled, possibly outside during drags).
+    /// Horizontal canvas position in pixels (fractional when scaled, possibly outside the canvas).
     pub x: f32,
-    /// Vertical canvas position in pixels (fractional when scaled, possibly outside during drags).
+    /// Vertical canvas position in pixels (fractional when scaled, possibly outside the canvas).
     pub y: f32,
     /// Terminal column under the pointer, for use with [`Window::text`](crate::Window::text).
     pub col: i32,
