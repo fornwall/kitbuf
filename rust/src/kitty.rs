@@ -199,9 +199,11 @@ impl Renderer {
             self.prev.resize(pixels.len(), 0);
             let (blank, _) = png(vec![OPAQUE; pixels.len()], width, NONE, None);
             out.extend_from_slice(b"\x1b[0m\x1b[2J\x1b[H");
+            // N=1 tells that the image is short-lived. Without this hint, kitty
+            // writes all of it to disk after every edit.
             write!(
                 out,
-                "\x1b_Ga=T,i={CANVAS_ID},p=1,f=100,c={cols},r={rows},C=1,z={Z_INDEX},q=2"
+                "\x1b_Ga=T,i={CANVAS_ID},p=1,f=100,N=1,c={cols},r={rows},C=1,z={Z_INDEX},q=2"
             )
             .ok();
             payload(out, b"\x1b_Gq=2", &blank);
