@@ -13,7 +13,8 @@ use std::ops::Range;
 use std::thread;
 
 use miniz_oxide::deflate::core::{
-    CompressionStrategy, CompressorOxide, TDEFLFlush, compress, create_comp_flags_from_zip_params,
+    CompressionStrategy, CompressorOxide, TDEFLFlush, compress_to_output,
+    create_comp_flags_from_zip_params,
 };
 
 /// Image id used when probing for protocol support.
@@ -721,25 +722,27 @@ fn compress_rows(mut rows: Vec<u8>, stride: usize, bpp: usize, filter: u8) -> Ve
 fn zlib(data: &[u8]) -> Vec<u8> {
     let deflate = |strategy: CompressionStrategy| {
         let flags = create_comp_flags_from_zip_params(ZLIB_LEVEL, 1, strategy.into());
-        // Data that does not compress grows by at most a bit per byte.
-        let mut out = vec![0; data.len() + data.len() / 8 + 64];
         let mut compressor = CompressorOxide::new(flags);
-        let (_, _, len) = compress(&mut compressor, data, &mut out, TDEFLFlush::Finish);
-        out.truncate(len);
-        out
+        let (mut out, mut last) = (Vec::new(), 0);
+        compress_to_output(&mut compressor, data, TDEFLFlush::Finish, |block| {
+            // The first one comes with a header of two bytes.
+            last = out.len().max(2);
+            out.extend_from_slice(block);
+            true
+        });
+        (out, last)
     };
-    let own = deflate(CompressionStrategy::Default);
-    // Ghostty 1.4 drops an image whose data has no repeats, as is common for
-    // small ones with many colors. It refuses a block that comes with its own
-    // codes but has none for distances: https://github.com/google/wuffs/issues/306
-    // The header tells the kind of block (bits 1 and 2) and if there is at most
-    // one distance (none of bits 8 to 12). Without distances, each byte takes a
-    // bit or more, unlike in the long runs that need only one.
-    let header = u16::from_le_bytes([own[2], own[3]]);
-    let refused = header & 0b1_1111_0000_0110 == 0b100 && own.len() > data.len() / 8;
+    let (own, last) = deflate(CompressionStrategy::Default);
+    // Ghostty 1.4 drops an image if a block comes with its own codes but has none
+    // for distances: https://github.com/google/wuffs/issues/306
+    // Only the last block can be small enough to have no repeats. Its header tells
+    // that it is the last (bit 0) and has its own codes (bit 2), but none for
+    // lengths or distances (no other bits), and can start at any bit of a byte.
+    let header = u32::from_le_bytes([own[last], own[last + 1], own[last + 2], 0]);
+    let refused = (0..8).any(|bit| header >> bit & 0x1fff == 0b101);
     // Small data may not make up for the space that its own codes take.
     if refused || data.len() <= 3 * SMALL {
-        let fixed = deflate(CompressionStrategy::Fixed);
+        let (fixed, _) = deflate(CompressionStrategy::Fixed);
         if refused || fixed.len() < own.len() {
             return fixed;
         }
@@ -875,6 +878,13 @@ mod tests {
             .collect();
         assert!(!first_block(&literals).0, "literals only");
         assert!(first_block(&literals.repeat(2)).0, "repeats");
+        // Noise gets a new block every 31 KiB, here for the literals alone.
+        let next = |x: &u32| Some(x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223));
+        let noise = std::iter::successors(Some(0), next).map(|x| (x >> 26) as u8 + 32);
+        let mut noise: Vec<u8> = noise.take(31 * 1024 + 1).collect();
+        assert!(first_block(&noise).0, "noise");
+        noise.extend(literals);
+        assert!(!first_block(&noise).0, "literals only in the last block");
         let (own_codes, len) = first_block(&[0; 10_000]);
         assert!(own_codes && len < 40, "a run, which needs one distance");
     }
