@@ -79,7 +79,7 @@ impl Rect {
         }
     }
 
-    fn rows(self, pixels: &[u32], stride: usize) -> impl Iterator<Item = &[u32]> + Clone {
+    fn rows(self, pixels: &[u32], stride: usize) -> impl Iterator<Item = &[u32]> {
         pixels[self.y * stride..]
             .chunks_exact(stride)
             .take(self.h)
@@ -119,8 +119,8 @@ fn payload(out: &mut Vec<u8>, continuation: &[u8], mut rest: &[u8]) {
 pub(crate) fn probe(out: &mut Vec<u8>) {
     write!(
         out,
-        "\x1b_Ga=t,i={PROBE_ID},f=24,s=1,v=1,t=d,m=0;AAAA\x1b\\\
-         \x1b_Ga=f,i={PROBE_ID},r=1,f=24,s=1,v=1,X=1,m=0;AAAA\x1b\\"
+        "\x1b_Ga=t,i={PROBE_ID},f=24,s=1,v=1;AAAA\x1b\\\
+         \x1b_Ga=f,i={PROBE_ID},r=1,f=24,s=1,v=1,X=1;AAAA\x1b\\"
     )
     .ok();
     delete(out, PROBE_ID);
@@ -137,7 +137,7 @@ pub(crate) fn delete_canvas(out: &mut Vec<u8>) {
 
 /// Appends the command deleting an image and freeing its data.
 fn delete(out: &mut Vec<u8>, id: u32) {
-    write!(out, "\x1b_Ga=d,d=I,i={id},q=2,m=0;\x1b\\").ok();
+    write!(out, "\x1b_Ga=d,d=I,i={id},q=2;\x1b\\").ok();
 }
 
 /// Keeps track of the image on screen and turns frames into commands.
