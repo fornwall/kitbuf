@@ -32,6 +32,8 @@ const MAX_BANDS: usize = 8;
 const Z_INDEX: i32 = i32::MIN / 2 - 1;
 /// Bands are at least this many rows tall.
 const MIN_BAND_HEIGHT: usize = 64;
+/// Changed rectangles are joined if that adds at most this many pixels.
+const MERGE_PIXELS: usize = 4096;
 /// Frames between comparisons of the PNG filters in each band.
 const COMPARE_EVERY: usize = 8;
 /// PNG filter types: none, sub (difference to the pixel on the left) and up
@@ -60,6 +62,23 @@ struct Rect {
 }
 
 impl Rect {
+    const fn area(self) -> usize {
+        self.w * self.h
+    }
+
+    /// The smallest rectangle that covers both.
+    fn union(self, other: Self) -> Self {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        let right = (self.x + self.w).max(other.x + other.w);
+        let bottom = (self.y + self.h).max(other.y + other.h);
+        Self {
+            x,
+            y,
+            w: right - x,
+            h: bottom - y,
+        }
+    }
+
     fn rows(self, pixels: &[u32], stride: usize) -> impl Iterator<Item = &[u32]> + Clone {
         pixels[self.y * stride..]
             .chunks_exact(stride)
@@ -177,12 +196,23 @@ impl Renderer {
         let bands = (height / MIN_BAND_HEIGHT).clamp(1, self.threads.min(MAX_BANDS));
         let band_height = height.div_ceil(bands);
         let prev = &self.prev;
-        let mut edits = Vec::new();
+        let mut edits: Vec<(Rect, &mut u8, Vec<u8>)> = Vec::new();
         for (band, filter) in self.filters[..bands].iter_mut().enumerate() {
             let y = band * band_height;
-            if let Some(rect) = damage(prev, &pixels, width, y, (y + band_height).min(height)) {
-                edits.push((rect, filter, Vec::new()));
+            let Some(rect) = damage(prev, &pixels, width, y, (y + band_height).min(height)) else {
+                continue;
+            };
+            // One edit is smaller than two and less work for the terminal, but
+            // whole bands are encoded in parallel.
+            if let Some((last, ..)) = edits.last_mut() {
+                let both = last.union(rect);
+                let max = last.area() + rect.area() + MERGE_PIXELS;
+                if both.area() <= max.min(width * band_height) {
+                    *last = both;
+                    continue;
+                }
             }
+            edits.push((rect, filter, Vec::new()));
         }
 
         // Periodically try another filter and keep the smaller encoding.
@@ -768,11 +798,11 @@ mod tests {
     }
 
     #[test]
-    fn frames_send_only_changed_bands() {
+    fn frames_send_only_changed_rectangles() {
         let mut layout = Layout {
-            width: 8,
+            width: 100,
             height: 192,
-            cols: 2,
+            cols: 10,
             rows: 3,
             place: true,
         };
@@ -793,16 +823,25 @@ mod tests {
 
         layout.place = false;
         pixels[4] = 0xff12_3456;
-        pixels[130 * layout.width + 2] = 0x12_3456;
+        pixels[130 * layout.width + 90] = 0x12_3456;
         out.clear();
         renderer.frame(pixels.clone(), layout, &mut out);
         let mut edits = str::from_utf8(&out).expect("ASCII").split("a=f,").skip(1);
-        for position in [",x=4,y=0,", ",x=2,y=130,"] {
+        for position in [",x=4,y=0,", ",x=90,y=130,"] {
             let edit = edits.next().expect("frame edit");
             assert!(edit.contains(position), "{position}");
             assert!(edit.contains("f=24,s=1,v=1;EjRW"), "one raw RGB pixel");
         }
         assert!(edits.next().is_none(), "only two bands changed");
+
+        // Changes that are close to each other take one edit across bands.
+        pixels[63 * layout.width + 4] = 1;
+        pixels[64 * layout.width + 2] = 1;
+        out.clear();
+        renderer.frame(pixels.clone(), layout, &mut out);
+        let edits = str::from_utf8(&out).expect("ASCII");
+        assert_eq!(edits.matches("a=f,").count(), 1, "{edits}");
+        assert!(edits.contains(",x=2,y=63,q=2,f=24,s=3,v=2"), "{edits}");
 
         out.clear();
         renderer.frame(pixels, layout, &mut out);
