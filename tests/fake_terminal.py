@@ -121,9 +121,10 @@ def play(pid, fd, frames=None, timeout=10):
                         os.write(fd, CTRL_C)
                 elif byte == ord(";") and written[escape + 1 : escape + 3] == b"_G":
                     # Graphics commands with an image id and no quiet flag expect a reply.
+                    # Without one for copies, kitbuf never sends moved content as a copy.
                     header = written[escape + 3 : -1].decode()
                     keys = dict(key.split("=", 1) for key in header.split(","))
-                    if "i" in keys and "q" not in keys:
+                    if "i" in keys and "q" not in keys and keys["a"] != "c":
                         os.write(fd, b"\x1b_Gi=%s;OK\x1b\\" % keys["i"].encode())
             if data:
                 continue

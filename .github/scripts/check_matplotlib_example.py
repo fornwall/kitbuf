@@ -23,7 +23,7 @@ def canvases(written):
         for keys, data in frame:
             if keys["a"] == "T":
                 canvas = Image.open(io.BytesIO(data)).convert("RGB")
-            elif keys["a"] == "f":
+            elif keys["a"] == "f" and keys["r"] == "1":  # The other frame is for copies.
                 if keys["f"] == "24":
                     edit = Image.frombytes("RGB", (int(keys["s"]), int(keys["v"])), data)
                 else:
