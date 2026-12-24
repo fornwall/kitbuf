@@ -396,18 +396,24 @@ fn visible(prev: &[u32], pixels: &[u32], stride: usize, rect: Rect) -> Vec<u32> 
     for (old, new) in rect.rows(prev, stride).zip(rect.rows(pixels, stride)) {
         let row = visible.len();
         visible.extend(new.iter().map(|p| p & RGB_MASK | OPAQUE));
-        let mut start = row;
-        for (x, end) in (row..=visible.len()).enumerate() {
-            if x < rect.w && (old[x] ^ new[x]) & RGB_MASK == 0 {
-                continue;
-            }
-            let run = visible[start..end].windows(2);
+        // How many pixels from `x` on have changed, or have not.
+        let count = |x: usize, changed: bool| {
+            let pixels = old[x..].iter().zip(&new[x..]);
+            pixels
+                .take_while(|(p, q)| ((*p ^ *q) & RGB_MASK != 0) == changed)
+                .count()
+        };
+        let mut x = 0;
+        while x < rect.w {
+            x += count(x, true);
+            let start = row + x;
+            x += count(x, false);
+            let run = visible[start..row + x].windows(2);
             let changes = run.filter(|pair| pair[0] != pair[1]).count();
             if changes > 0 {
-                runs.push(start..end);
+                runs.push(start..row + x);
                 detail += changes;
             }
-            start = end + 1;
         }
     }
     if detail >= MIN_DETAIL * runs.len() {
