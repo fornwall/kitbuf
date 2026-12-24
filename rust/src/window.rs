@@ -154,6 +154,8 @@ struct Term {
     /// Tag for recovery queries issued after the most recently submitted frame,
     /// never the id of the canvas.
     frame_id: u32,
+    /// The frame that placed the canvas.
+    placed: u32,
     probe_at: Instant,
     queue: Arc<Mutex<Queue>>,
     writer: Option<JoinHandle<io::Result<()>>>,
@@ -459,9 +461,8 @@ impl Window {
             copies: false,
         };
         if self.layout.replace(layout) != Some(layout) {
-            // A new image clears the screen, text included, and has one frame.
+            // A new image clears the screen, text included.
             layout.place = true;
-            self.term.copies = false;
             self.overlay.forget_screen();
         }
         layout.copies = self.term.copies;
@@ -684,6 +685,7 @@ impl Term {
             copies: false,
             in_flight: 0,
             frame_id: 0,
+            placed: 0,
             probe_at: Instant::now(),
             queue: Arc::default(),
             writer: None,
@@ -861,7 +863,11 @@ impl Term {
                     }
                 }
                 Input::Graphics { id, .. } if *id == self.frame_id => self.in_flight = 0,
-                Input::Graphics { id, ok } if *id == kitty::CANVAS_ID => self.copies = *ok,
+                Input::Graphics { id, ok } if *id == kitty::CANVAS_ID => {
+                    // Before the canvas is acknowledged, this is for an older one.
+                    let acknowledged = self.frame_id - self.in_flight as u32;
+                    self.copies = *ok && acknowledged >= self.placed;
+                }
                 _ => return true,
             }
             false
@@ -884,6 +890,10 @@ impl Term {
         })?;
         self.in_flight += 1;
         self.frame_id = self.frame_id.wrapping_add(1).max(kitty::CANVAS_ID + 1);
+        if layout.place {
+            // The new canvas has no second frame yet.
+            (self.placed, self.copies) = (self.frame_id, false);
+        }
         self.probe_at = Instant::now() + ACK_TIMEOUT;
         Ok(())
     }

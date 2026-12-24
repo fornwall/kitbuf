@@ -45,6 +45,9 @@ const REPLIES: Replies = [
     (b"\x1b_Ga=c,i=1,r=1,c=2;", b"\x1b_Gi=1;OK\x1b\\"),
 ];
 
+/// The start of the copy that scrolls by 8 rows.
+const COPY: &[u8] = b"\x1b_Ga=c,i=1,r=2,c=1,X=0,Y=8,x=0,y=0,w=400,";
+
 #[test]
 fn animated_window_keeps_drawing() {
     if std::env::var_os(CHILD_ENV).is_some() {
@@ -364,16 +367,8 @@ fn large_upload_waits_for_the_remote_terminal() {
 #[test]
 fn moved_content_is_copied_if_the_terminal_confirms() {
     if std::env::var_os(CHILD_ENV).is_some() {
-        let mut window = Window::open(WindowOptions::default()).expect("open window");
-        fill_noise(&mut window);
-        let (width, _) = window.size();
-        loop {
-            window.present().expect("the frame is presented");
-            if next_input(&mut window).is_none() {
-                return;
-            }
-            window.pixels().rotate_left(8 * width);
-        }
+        scroll_noise();
+        return;
     }
     // A terminal can lack the memory for a second frame.
     let refusal: &[u8] = b"\x1b_Gi=1;ENOSPC:full\x1b\\";
@@ -387,9 +382,53 @@ fn moved_content_is_copied_if_the_terminal_confirms() {
             term.wait_for(Duration::from_secs(5), |t| t.frames == frame);
         }
         assert!(term.wrote(0, REPLIES[7].0), "the first move asks");
-        let copy = b"\x1b_Ga=c,i=1,r=2,c=1,X=0,Y=8,x=0,y=0,w=400,h=232,";
-        assert_eq!(term.wrote(0, copy), copied, "copied after the reply");
+        assert_eq!(term.wrote(0, COPY), copied, "copied after the reply");
         term.close();
+    }
+}
+
+#[test]
+fn late_reply_about_copies_is_for_the_old_canvas() {
+    if std::env::var_os(CHILD_ENV).is_some() {
+        scroll_noise();
+        return;
+    }
+    let mut replies = REPLIES;
+    let ok = std::mem::take(&mut replies[7].1);
+    let mut term =
+        FakeTerminal::start_with("late_reply_about_copies_is_for_the_old_canvas", replies);
+    term.ack_frames = false;
+    let ack = b"\x1b[0n";
+    // The first move asks. The reply to it only comes once a new canvas is
+    // placed, and the next move asks again. The last reply is for that.
+    for (frame, input, copied) in [
+        (2, KEY_A.to_vec(), false),
+        (3, b"\x1b[48;24;80;460;800t".to_vec(), false),
+        (4, [ok, ack, KEY_A].concat(), false),
+        (5, [ack, KEY_A].concat(), false),
+        (6, [ok, ack, KEY_A].concat(), true),
+    ] {
+        term.pty.write_all(&input).expect("input is written");
+        term.wait_for(Duration::from_secs(5), |t| t.frames == frame);
+        assert_eq!(term.wrote(0, COPY), copied, "copied in frame {frame}");
+    }
+    term.close();
+}
+
+/// Shows noise that scrolls by 8 rows at each input, and anew at a new size.
+fn scroll_noise() {
+    let mut window = Window::open(WindowOptions::default()).expect("open window");
+    fill_noise(&mut window);
+    loop {
+        window.present().expect("the frame is presented");
+        match next_input(&mut window) {
+            None => return,
+            Some(Event::Resize { .. }) => fill_noise(&mut window),
+            Some(_) => {
+                let (width, _) = window.size();
+                window.pixels().rotate_left(8 * width);
+            }
+        }
     }
 }
 
