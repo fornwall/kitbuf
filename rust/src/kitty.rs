@@ -8,6 +8,7 @@
 //! bytes if that is smaller.
 
 use std::io::Write as _;
+use std::ops::Range;
 use std::thread;
 
 use miniz_oxide::deflate::core::{
@@ -49,8 +50,9 @@ const RGB_MASK: u32 = 0x00ff_ffff;
 const OPAQUE: u32 = 0x0100_0000;
 /// A transparent pixel, which leaves the one on screen as it is.
 const SKIP: u32 = 0;
-/// Color changes that unchanged runs of pixels need on average to be skipped.
-const MIN_DETAIL: usize = 6;
+/// Unchanged pixels are skipped if their runs have many color changes on average,
+/// and sent if they have few. In between, both forms are compared.
+const COMPARE_DETAIL: Range<usize> = 4..16;
 
 /// A rectangle in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,8 +244,8 @@ impl Renderer {
     }
 }
 
-/// The smallest command that updates a rectangle of the canvas, and the PNG
-/// filter used.
+/// The smallest command found that updates a rectangle of the canvas, and the
+/// PNG filter to use next.
 fn edit(
     prev: &[u32],
     pixels: &[u32],
@@ -259,29 +261,36 @@ fn edit(
         payload(&mut out, b"\x1b_Ga=f,q=2", data);
         out
     };
-    let visible = visible(prev, pixels, stride, rect);
-    // Overwriting is faster than blending, but would clear skipped pixels.
-    let format = if visible.contains(&SKIP) {
-        "f=100"
-    } else {
-        "f=100,X=1"
-    };
-    let (image, filter) = png(visible, w, filter, other);
-    let mut best = command(format, &image);
-    if w * h <= SMALL {
-        let mut rgb = vec![0; w * h * 3];
-        for (row, bytes) in rect.rows(pixels, stride).zip(rgb.chunks_mut(w * 3)) {
-            rgb_bytes(row, bytes);
-        }
-        let format = format!("f=24,s={w},v={h}");
-        let compressed = command(&format!("{format},o=z"), &zlib(&rgb));
-        for command in [command(&format, &rgb), compressed] {
-            if command.len() < best.len() {
-                best = command;
-            }
-        }
+    let mut commands = Vec::new();
+    let mut opaque = Vec::with_capacity(w * h);
+    for row in rect.rows(pixels, stride) {
+        opaque.extend(row.iter().map(|p| p & RGB_MASK | OPAQUE));
     }
-    (best, filter)
+    if opaque.len() <= SMALL {
+        let mut rgb = vec![0; 3 * opaque.len()];
+        rgb_bytes(&opaque, &mut rgb);
+        let format = format!("f=24,s={w},v={h}");
+        commands.push((command(&format, &rgb), filter));
+        let compressed = zlib(&rgb);
+        commands.push((command(&format!("{format},o=z"), &compressed), filter));
+    }
+    let (runs, changes) = unchanged(prev, pixels, stride, rect);
+    let detail = changes / runs.len().max(1);
+    if detail >= COMPARE_DETAIL.start {
+        let mut pixels = opaque.clone();
+        for run in runs {
+            pixels[run].fill(SKIP);
+        }
+        let (image, filter) = png(pixels, w, filter, other);
+        commands.push((command("f=100", &image), filter));
+    }
+    if detail < COMPARE_DETAIL.end {
+        let (image, filter) = png(opaque, w, filter, other);
+        // Overwriting is faster than blending, which skipped pixels need.
+        commands.push((command("f=100,X=1", &image), filter));
+    }
+    let smallest = commands.into_iter().min_by_key(|(data, _)| data.len());
+    smallest.unwrap_or_default()
 }
 
 /// The bounding box of the pixels that differ between two frames in rows `y0..y1`.
@@ -384,18 +393,22 @@ fn png_chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc.to_be_bytes());
 }
 
-/// The pixels of a changed rectangle, with [`SKIP`] for those left out.
+/// The runs of unchanged pixels in the rows of a changed rectangle, and how
+/// often the color changes within them.
 ///
-/// The rectangle also covers pixels that did not change. Runs of them in a row
-/// are left out if they have [`MIN_DETAIL`] on average, such as a photo behind
-/// a moving sprite. Otherwise the edges of the holes would cost more than the
-/// runs, since flat areas and gradients compress to almost nothing.
-fn visible(prev: &[u32], pixels: &[u32], stride: usize, rect: Rect) -> Vec<u32> {
-    let mut visible = Vec::with_capacity(rect.w * rect.h);
-    let (mut runs, mut detail) = (Vec::new(), 0);
-    for (old, new) in rect.rows(prev, stride).zip(rect.rows(pixels, stride)) {
-        let row = visible.len();
-        visible.extend(new.iter().map(|p| p & RGB_MASK | OPAQUE));
+/// Such runs are worth skipping if they have a lot of detail, like a photo
+/// behind a moving sprite. Flat areas and gradients compress to almost nothing,
+/// so that the edges of the holes would cost more. Runs of one color are left
+/// out for this reason.
+fn unchanged(
+    prev: &[u32],
+    pixels: &[u32],
+    stride: usize,
+    rect: Rect,
+) -> (Vec<Range<usize>>, usize) {
+    let (mut runs, mut changes) = (Vec::new(), 0);
+    let rows = rect.rows(prev, stride).zip(rect.rows(pixels, stride));
+    for (row, (old, new)) in rows.enumerate() {
         // How many pixels from `x` on have changed, or have not.
         let count = |x: usize, changed: bool| {
             let pixels = old[x..].iter().zip(&new[x..]);
@@ -406,22 +419,18 @@ fn visible(prev: &[u32], pixels: &[u32], stride: usize, rect: Rect) -> Vec<u32> 
         let mut x = 0;
         while x < rect.w {
             x += count(x, true);
-            let start = row + x;
+            let start = x;
             x += count(x, false);
-            let run = visible[start..row + x].windows(2);
-            let changes = run.filter(|pair| pair[0] != pair[1]).count();
-            if changes > 0 {
-                runs.push(start..row + x);
-                detail += changes;
+            let pairs = new[start..x].windows(2);
+            let differ = |pair: &&[u32]| (pair[0] ^ pair[1]) & RGB_MASK != 0;
+            let in_run = pairs.filter(differ).count();
+            if in_run > 0 {
+                runs.push(row * rect.w + start..row * rect.w + x);
+                changes += in_run;
             }
         }
     }
-    if detail >= MIN_DETAIL * runs.len() {
-        for run in runs {
-            visible[run].fill(SKIP);
-        }
-    }
-    visible
+    (runs, changes)
 }
 
 /// The sorted PNG palette, empty when truecolor is needed.
@@ -723,51 +732,82 @@ mod tests {
     }
 
     #[test]
-    fn unchanged_details_are_skipped() {
+    fn unchanged_runs_are_found() {
         let rect = Rect {
             x: 1,
             y: 0,
             w: 9,
-            h: 1,
+            h: 2,
         };
-        let shown = |prev: &[u32], cur: &[u32]| visible(prev, cur, 10, rect);
-        // Between two changed pixels, seven have six color changes.
-        let prev: Vec<u32> = (0..10).collect();
-        let mut cur: Vec<u32> = prev.iter().map(|p| 0xff00_0000 | p).collect();
-        (cur[1], cur[9]) = (0x12_3456, 0x65_4321);
-        let mut expected = vec![SKIP; 9];
-        (expected[0], expected[8]) = (0x0112_3456, 0x0165_4321);
-        assert_eq!(shown(&prev, &cur), expected, "padding is not a change");
-        // One change less is not worth it.
-        let (mut prev, mut cur) = (prev, cur);
-        (prev[5], cur[5]) = (4, 4);
-        let opaque: Vec<u32> = cur[1..].iter().map(|p| p & RGB_MASK | OPAQUE).collect();
-        assert_eq!(shown(&prev, &cur), opaque);
+        // Padding is not a change, neither of a pixel nor of the color.
+        let prev: Vec<u32> = [[1, 2, 3, 3, 4, 5, 5, 6, 7, 8]; 2].concat();
+        let mut cur = prev.clone();
+        cur[3] |= 0xff00_0000;
+        cur[4] = 9;
+        // Three and five pixels around the change, then all nine of the next row.
+        assert_eq!(
+            unchanged(&prev, &cur, 10, rect),
+            (vec![0..3, 4..9, 9..18], 1 + 3 + 6)
+        );
+        cur[7] = 9;
+        // The run of two pixels between the changes has only one color.
+        assert_eq!(
+            unchanged(&prev, &cur, 10, rect),
+            (vec![0..3, 7..9, 9..18], 1 + 1 + 6)
+        );
+    }
+
+    /// The keys that describe the data of an edit from `prev` to `pixels`, which
+    /// are 16 pixels wide.
+    fn form(prev: &[u32], pixels: &[u32]) -> String {
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            w: 16,
+            h: pixels.len() / 16,
+        };
+        let (command, _) = edit(prev, pixels, 16, rect, UP, None);
+        let command = String::from_utf8(command).expect("ASCII");
+        let header = command.split(';').next().expect("header");
+        header.split(",q=2,").nth(1).expect("form").to_owned()
+    }
+
+    const fn noise(i: u32) -> u32 {
+        (i * i).wrapping_mul(7919) >> 3 & RGB_MASK
+    }
+
+    const fn gradient(i: u32) -> u32 {
+        (i % 16 * 3) << 16 | (i / 16 * 2) << 8 | (i % 16 + i / 16)
     }
 
     #[test]
     fn small_edits_take_their_smallest_form() {
         let form = |pixels: &[u32]| {
             let prev: Vec<u32> = pixels.iter().map(|p| !p).collect();
-            let rect = Rect {
-                x: 0,
-                y: 0,
-                w: 16,
-                h: pixels.len() / 16,
-            };
-            let (command, _) = edit(&prev, pixels, 16, rect, UP, None);
-            let command = String::from_utf8(command).expect("ASCII");
-            let header = command.split(';').next().expect("header");
-            header.split(",q=2,").nth(1).expect("form").to_owned()
+            form(&prev, pixels)
         };
-        let noise = |i: u32| (i * i * 7919) >> 3 & RGB_MASK;
         let pixels: Vec<u32> = (0..16).map(noise).collect();
         assert_eq!(form(&pixels), "f=24,s=16,v=1", "no repeats");
         let pixels: Vec<u32> = (0..256).map(|i| noise(i) & 0x40_4040).collect();
         assert_eq!(form(&pixels), "f=24,s=16,v=16,o=z", "a few colors");
-        let gradient = |i: u32| (i % 16 * 3) << 16 | (i / 16 * 2) << 8 | (i % 16 + i / 16);
         let pixels: Vec<u32> = (0..1024).map(gradient).collect();
         assert_eq!(form(&pixels), "f=100,X=1", "a gradient");
+    }
+
+    #[test]
+    fn unchanged_pixels_are_skipped_if_that_is_smaller() {
+        // Every eighth pixel has changed. The others have six color changes per
+        // run, which does not tell if it is better to skip them.
+        let form = |color: fn(u32) -> u32| {
+            let pixels: Vec<u32> = (0..1024).map(color).collect();
+            let mut prev = pixels.clone();
+            for p in prev.iter_mut().step_by(8) {
+                *p = !*p;
+            }
+            form(&prev, &pixels)
+        };
+        assert_eq!(form(noise), "f=100");
+        assert_eq!(form(gradient), "f=100,X=1");
     }
 
     #[test]
