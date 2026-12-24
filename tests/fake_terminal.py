@@ -18,6 +18,7 @@ import tempfile
 import termios
 import time
 import traceback
+import zlib
 
 FRAME_END = b"\x1b[5n"
 # Requests the fake terminal answers, besides kitty graphics commands.
@@ -154,7 +155,7 @@ def read(fd, timeout):
 
 def frames(written):
     """The kitty graphics commands for the canvas in each frame, as pairs of
-    keys and data, with chunked data joined and decoded."""
+    keys and data, with chunked data joined, decoded and decompressed."""
     result = []
     for frame in written.split(FRAME_END)[:-1]:
         commands = []
@@ -166,7 +167,10 @@ def frames(written):
             chunks.append(payload)
             if keys.get("m") != "1":
                 if first.get("i") == CANVAS_ID:
-                    commands.append((first, base64.b64decode(b"".join(chunks))))
+                    data = base64.b64decode(b"".join(chunks))
+                    if first.get("o") == "z":
+                        data = zlib.decompress(data)
+                    commands.append((first, data))
                 chunks = None
         result.append(commands)
     return result

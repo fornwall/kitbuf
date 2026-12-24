@@ -344,7 +344,7 @@ class EventTests(unittest.TestCase):
 
 def edits(written):
     """The canvas edits in each frame: position, size and RGB data. Edits of
-    the tiny canvases here are small enough to be sent as raw pixels."""
+    the tiny canvases here are smaller as RGB than as PNG."""
     return [
         [
             ((int(keys["x"]), int(keys["y"]), int(keys["s"]), int(keys["v"])), data)

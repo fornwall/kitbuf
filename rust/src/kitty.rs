@@ -3,9 +3,9 @@
 //! A single image is placed covering the whole screen below the text layer.
 //! Later frames only send the rectangles that changed, as edits of the image's
 //! root frame through the animation protocol (`a=f,r=1`). Changed rectangles
-//! are found per horizontal band. Small edits carry raw RGB bytes and larger
-//! rectangles are PNG encoded in parallel, with unchanged pixels transparent
-//! where that saves data.
+//! are found per horizontal band and encoded in parallel. They are sent as PNG
+//! images, with unchanged pixels transparent where that saves data, or as RGB
+//! bytes if that is smaller.
 
 use std::io::Write as _;
 use std::thread;
@@ -21,8 +21,8 @@ const CANVAS_ID: u32 = 0x6b62_0001;
 /// zlib level: frames are optimized for size, since bandwidth is what limits
 /// the frame rate over ssh, and encoding happens in parallel.
 const ZLIB_LEVEL: i32 = 6;
-/// Up to this many raw RGB pixels fit in less space than the PNG headers alone.
-const RAW_PIXELS: usize = 16;
+/// Edits of up to this many pixels may be smaller without the headers of a PNG.
+const SMALL: usize = 1024;
 /// Upper limit of bands encoded in parallel (and so of frame edits per frame).
 const MAX_BANDS: usize = 8;
 /// Below text and below cells with a non-default background color, so text drawn
@@ -175,23 +175,11 @@ impl Renderer {
         let bands = (height / MIN_BAND_HEIGHT).clamp(1, self.threads.min(MAX_BANDS));
         let band_height = height.div_ceil(bands);
         let prev = &self.prev;
-        let mut dirty = Vec::new();
+        let mut edits = Vec::new();
         for (band, filter) in self.filters[..bands].iter_mut().enumerate() {
             let y = band * band_height;
-            let Some(rect) = damage(prev, &pixels, width, y, (y + band_height).min(height)) else {
-                continue;
-            };
-            if rect.w * rect.h <= RAW_PIXELS {
-                edit_header(out, rect, false);
-                write!(out, "f=24,s={},v={}", rect.w, rect.h).ok();
-                let mut rgb = [0; RAW_PIXELS * 3];
-                let data = &mut rgb[..rect.w * rect.h * 3];
-                for (row, dst) in rect.rows(&pixels, width).zip(data.chunks_mut(rect.w * 3)) {
-                    rgb_bytes(row, dst);
-                }
-                payload(out, b"\x1b_Ga=f,q=2", data);
-            } else {
-                dirty.push((rect, filter, Vec::new(), false));
+            if let Some(rect) = damage(prev, &pixels, width, y, (y + band_height).min(height)) {
+                edits.push((rect, filter, Vec::new()));
             }
         }
 
@@ -201,40 +189,67 @@ impl Renderer {
             .is_multiple_of(COMPARE_EVERY)
             .then(|| 1 + (self.frames / COMPARE_EVERY % 2) as u8);
         self.frames = self.frames.wrapping_add(1);
-        let encode = |(rect, filter, data, blend): &mut (Rect, &mut u8, Vec<u8>, bool)| {
-            let visible = visible(prev, &pixels, width, *rect);
-            *blend = visible.contains(&SKIP);
+        let encode = |(rect, filter, command): &mut (Rect, &mut u8, Vec<u8>)| {
             let other = step.map(|step| (**filter + step) % 3);
-            (*data, **filter) = png(visible, rect.w, **filter, other);
+            (*command, **filter) = edit(prev, &pixels, width, *rect, **filter, other);
         };
-        match dirty.as_mut_slice() {
+        match edits.as_mut_slice() {
             [] => {}
             [only] => encode(only),
             [first, rest @ ..] => thread::scope(|s| {
-                for band in rest {
-                    s.spawn(|| encode(band));
+                for edit in rest {
+                    s.spawn(|| encode(edit));
                 }
                 encode(first);
             }),
         }
-        for (rect, _, data, blend) in dirty {
-            edit_header(out, rect, blend);
-            out.extend_from_slice(b"f=100");
-            payload(out, b"\x1b_Ga=f,q=2", &data);
+        for (_, _, command) in edits {
+            out.extend_from_slice(&command);
         }
         std::mem::replace(&mut self.prev, pixels)
     }
 }
 
-fn edit_header(out: &mut Vec<u8>, rect: Rect, blend: bool) {
+/// The smallest command that updates a rectangle of the canvas, and the PNG
+/// filter used.
+fn edit(
+    prev: &[u32],
+    pixels: &[u32],
+    stride: usize,
+    rect: Rect,
+    filter: u8,
+    other: Option<u8>,
+) -> (Vec<u8>, u8) {
+    let Rect { x, y, w, h } = rect;
+    let command = |format: &str, data: &[u8]| {
+        let mut out = Vec::new();
+        write!(out, "\x1b_Ga=f,i={CANVAS_ID},r=1,x={x},y={y},q=2,{format}").ok();
+        payload(&mut out, b"\x1b_Ga=f,q=2", data);
+        out
+    };
+    let visible = visible(prev, pixels, stride, rect);
     // Overwriting is faster than blending, but would clear skipped pixels.
-    let compose = if blend { "" } else { "X=1," };
-    write!(
-        out,
-        "\x1b_Ga=f,i={CANVAS_ID},r=1,x={},y={},{compose}q=2,",
-        rect.x, rect.y
-    )
-    .ok();
+    let format = if visible.contains(&SKIP) {
+        "f=100"
+    } else {
+        "f=100,X=1"
+    };
+    let (image, filter) = png(visible, w, filter, other);
+    let mut best = command(format, &image);
+    if w * h <= SMALL {
+        let mut rgb = vec![0; w * h * 3];
+        for (row, bytes) in rect.rows(pixels, stride).zip(rgb.chunks_mut(w * 3)) {
+            rgb_bytes(row, bytes);
+        }
+        let format = format!("f=24,s={w},v={h}");
+        let compressed = command(&format!("{format},o=z"), &zlib(&rgb));
+        for command in [command(&format, &rgb), compressed] {
+            if command.len() < best.len() {
+                best = command;
+            }
+        }
+    }
+    (best, filter)
 }
 
 /// The bounding box of the pixels that differ between two frames in rows `y0..y1`.
@@ -518,18 +533,23 @@ fn zlib(data: &[u8]) -> Vec<u8> {
         out.truncate(len);
         out
     };
-    let out = deflate(CompressionStrategy::Default);
+    let own = deflate(CompressionStrategy::Default);
     // Ghostty 1.4 drops an image whose data has no repeats, as is common for
     // small ones with many colors. It refuses a block that comes with its own
     // codes but has none for distances: https://github.com/google/wuffs/issues/306
     // The header tells the kind of block (bits 1 and 2) and if there is at most
     // one distance (none of bits 8 to 12). Without distances, each byte takes a
     // bit or more, unlike in the long runs that need only one.
-    let header = u16::from_le_bytes([out[2], out[3]]);
-    if header & 0b1_1111_0000_0110 == 0b100 && out.len() > data.len() / 8 {
-        return deflate(CompressionStrategy::Fixed);
+    let header = u16::from_le_bytes([own[2], own[3]]);
+    let refused = header & 0b1_1111_0000_0110 == 0b100 && own.len() > data.len() / 8;
+    // Small data may not make up for the space that its own codes take.
+    if refused || data.len() <= 3 * SMALL {
+        let fixed = deflate(CompressionStrategy::Fixed);
+        if refused || fixed.len() < own.len() {
+            return fixed;
+        }
     }
-    out
+    own
 }
 
 #[cfg(test)]
@@ -685,6 +705,31 @@ mod tests {
         (prev[5], cur[5]) = (4, 4);
         let opaque: Vec<u32> = cur[1..].iter().map(|p| p & RGB_MASK | OPAQUE).collect();
         assert_eq!(shown(&prev, &cur), opaque);
+    }
+
+    #[test]
+    fn small_edits_take_their_smallest_form() {
+        let form = |pixels: &[u32]| {
+            let prev: Vec<u32> = pixels.iter().map(|p| !p).collect();
+            let rect = Rect {
+                x: 0,
+                y: 0,
+                w: 16,
+                h: pixels.len() / 16,
+            };
+            let (command, _) = edit(&prev, pixels, 16, rect, UP, None);
+            let command = String::from_utf8(command).expect("ASCII");
+            let header = command.split(';').next().expect("header");
+            header.split(",q=2,").nth(1).expect("form").to_owned()
+        };
+        let noise = |i: u32| (i * i * 7919) >> 3 & RGB_MASK;
+        let pixels: Vec<u32> = (0..16).map(noise).collect();
+        assert_eq!(form(&pixels), "f=24,s=16,v=1,m=0", "no repeats");
+        let pixels: Vec<u32> = (0..256).map(|i| noise(i) & 0x40_4040).collect();
+        assert_eq!(form(&pixels), "f=24,s=16,v=16,o=z,m=0", "a few colors");
+        let gradient = |i: u32| (i % 16 * 3) << 16 | (i / 16 * 2) << 8 | (i % 16 + i / 16);
+        let pixels: Vec<u32> = (0..1024).map(gradient).collect();
+        assert_eq!(form(&pixels), "f=100,X=1,m=0", "a gradient");
     }
 
     #[test]
