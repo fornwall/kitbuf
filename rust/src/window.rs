@@ -160,8 +160,9 @@ struct Term {
 struct Queue {
     jobs: VecDeque<Job>,
     closed: bool,
-    /// Mode query the writer is waiting for between bursts of a large frame.
-    waiting_for_mode: Option<u32>,
+    /// Modes the writer asked for after bursts of a large frame, until the
+    /// terminal answers.
+    unanswered: Vec<u32>,
     /// A pixel buffer the writer is done with, or an empty one.
     spare: Vec<u32>,
 }
@@ -840,8 +841,8 @@ impl Term {
                 Input::StatusOk => self.in_flight = self.in_flight.saturating_sub(1),
                 Input::Mode { mode, .. } => {
                     let mut queue = lock_queue(&self.queue);
-                    if queue.waiting_for_mode == Some(*mode) {
-                        queue.waiting_for_mode = None;
+                    if let Some(i) = queue.unanswered.iter().position(|m| m == mode) {
+                        queue.unanswered.drain(..=i);
                         drop(queue);
                         if let Some(writer) = &self.writer {
                             writer.thread().unpark();
@@ -922,7 +923,10 @@ impl Term {
 /// The writer thread: encodes frames and writes everything to the terminal.
 fn writer(file: &File, queue: &Mutex<Queue>, pace_uploads: bool) -> io::Result<()> {
     sys::block_signals();
-    let mut checkpoints: [(u32, &[u8]); 2] = [(1016, b"\x1b[?1016$p"), (2048, b"\x1b[?2048$p")];
+    // Modes to ask for after each burst, in turn. With four of them, the reply
+    // to a retry arrives before the same mode is asked for again.
+    let mut modes = [1003, 1004, 1016, 2048];
+    let ask = |mode: u32| write_bytes(file, queue, format!("\x1b[?{mode}$p").as_bytes());
     let mut renderer = Renderer::new();
     let mut out = Vec::new();
     loop {
@@ -967,19 +971,19 @@ fn writer(file: &File, queue: &Mutex<Queue>, pace_uploads: bool) -> io::Result<(
             let (burst, rest) = bytes.split_at(BURST_BYTES + boundary);
             write_bytes(file, queue, burst)?;
             bytes = rest;
+            let [mode, next, later, previous] = modes;
+            modes = [next, later, previous, mode];
+            lock_queue(queue).unanswered.push(mode);
+            ask(mode)?;
 
-            // One burst can travel while the previous query makes its round trip.
-            // Alternate modes so a delayed retry cannot release a later burst.
-            while lock_queue(queue).waiting_for_mode.is_some() {
+            // Two bursts can travel at a time: wait until the terminal has
+            // reached the end of the one before.
+            while lock_queue(queue).unanswered.len() > 1 {
                 thread::park_timeout(ACK_TIMEOUT);
-                if lock_queue(queue).waiting_for_mode.is_some() {
-                    write_bytes(file, queue, checkpoints[1].1)?;
+                if lock_queue(queue).unanswered.len() > 1 {
+                    ask(previous)?;
                 }
             }
-            let (mode, query) = checkpoints[0];
-            checkpoints.swap(0, 1);
-            lock_queue(queue).waiting_for_mode = Some(mode);
-            write_bytes(file, queue, query)?;
         }
         write_bytes(file, queue, bytes)?;
     }

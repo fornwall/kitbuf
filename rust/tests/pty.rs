@@ -27,7 +27,7 @@ const FRAME_END: &[u8] = b"\x1b[5n";
 /// A press of the A key in the kitty keyboard protocol.
 const KEY_A: &[u8] = b"\x1b[97u";
 /// Requests the fake terminal answers, besides kitty graphics commands.
-type Replies = [(&'static [u8], &'static [u8]); 5];
+type Replies = [(&'static [u8], &'static [u8]); 7];
 const REPLIES: Replies = [
     // Kitty keyboard protocol flags.
     (b"\x1b[?u", b"\x1b[?0u"),
@@ -38,6 +38,9 @@ const REPLIES: Replies = [
     (b"\x1b[c", b"\x1b[?62;22c"),
     // Device status: the frame has been processed.
     (FRAME_END, b"\x1b[0n"),
+    // Modes that only tell how far the terminal is in a large frame.
+    (b"\x1b[?1003$p", b"\x1b[?1003;1$y"),
+    (b"\x1b[?1004$p", b"\x1b[?1004;1$y"),
 ];
 
 #[test]
@@ -317,10 +320,11 @@ fn large_upload_waits_for_the_remote_terminal() {
     term.pty.write_all(KEY_A).expect("request a large frame");
     // Simulate ssh accepting all writes locally while the remote terminal stalls.
     term.wait_for(Duration::from_secs(5), |t| {
-        t.held_modes.as_ref().is_some_and(|held| held.len() >= 2)
+        t.held_modes.as_ref().is_some_and(|held| held.len() >= 3)
     });
     let held = term.held_modes.as_ref().expect("holding mode replies");
-    assert_eq!(held[0], held[1], "the retry checks the same burst");
+    assert_ne!(held[0], held[1], "each burst is checked as it is sent");
+    assert_eq!(held[0], held[2], "the retry checks the first burst");
     let reply = held[0];
     let sent = term.written.len() - start;
     assert!(
