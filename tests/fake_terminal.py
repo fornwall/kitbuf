@@ -28,6 +28,9 @@ REPLIES = {
     b"\x1b[?2048$p": b"\x1b[?2048;2$y",  # In-band resize reports.
     b"\x1b[c": b"\x1b[?62;22c",  # Device attributes.
     FRAME_END: b"\x1b[0n",  # Device status: the frame has been processed.
+    # Modes that only tell how far the terminal is in a large frame.
+    b"\x1b[?1003$p": b"\x1b[?1003;1$y",
+    b"\x1b[?1004$p": b"\x1b[?1004;1$y",
 }
 LONGEST_REPLY = max(map(len, REPLIES))
 # Ctrl+c in the kitty keyboard protocol, which closes the window.
