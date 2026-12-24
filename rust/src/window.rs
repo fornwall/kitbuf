@@ -146,9 +146,13 @@ struct Term {
     pending: VecDeque<Input>,
     pixel_mouse: bool,
     next_size_poll: Option<Instant>,
+    /// Whether the terminal confirmed that it can copy through a second frame
+    /// of the canvas.
+    copies: bool,
     /// Frames sent but not yet acknowledged by the terminal.
     in_flight: usize,
-    /// Tag for recovery queries issued after the most recently submitted frame.
+    /// Tag for recovery queries issued after the most recently submitted frame,
+    /// never the id of the canvas.
     frame_id: u32,
     probe_at: Instant,
     queue: Arc<Mutex<Queue>>,
@@ -452,12 +456,15 @@ impl Window {
             cols: self.size.cols,
             rows: self.size.rows,
             place: false,
+            copies: false,
         };
         if self.layout.replace(layout) != Some(layout) {
-            // A new image clears the screen, text included.
+            // A new image clears the screen, text included, and has one frame.
             layout.place = true;
+            self.term.copies = false;
             self.overlay.forget_screen();
         }
+        layout.copies = self.term.copies;
         let text = self.overlay.flush();
         let mut pixels = std::mem::take(&mut lock_queue(&self.term.queue).spare);
         if keep {
@@ -674,6 +681,7 @@ impl Term {
             pending: VecDeque::new(),
             pixel_mouse: false,
             next_size_poll: None,
+            copies: false,
             in_flight: 0,
             frame_id: 0,
             probe_at: Instant::now(),
@@ -853,6 +861,7 @@ impl Term {
                     }
                 }
                 Input::Graphics { id, .. } if *id == self.frame_id => self.in_flight = 0,
+                Input::Graphics { id, ok } if *id == kitty::CANVAS_ID => self.copies = *ok,
                 _ => return true,
             }
             false
@@ -874,7 +883,7 @@ impl Term {
             text,
         })?;
         self.in_flight += 1;
-        self.frame_id = self.frame_id.wrapping_add(1).max(1);
+        self.frame_id = self.frame_id.wrapping_add(1).max(kitty::CANVAS_ID + 1);
         self.probe_at = Instant::now() + ACK_TIMEOUT;
         Ok(())
     }

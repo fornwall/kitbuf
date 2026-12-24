@@ -5,7 +5,8 @@
 //! root frame through the animation protocol (`a=f,r=1`). Changed rectangles
 //! are found per horizontal band and encoded in parallel. They are sent as PNG
 //! images, with unchanged pixels transparent where that saves data, or as RGB
-//! bytes if that is smaller.
+//! bytes if that is smaller. Before that, the terminal copies content that moved
+//! to its new place (`a=c`), if it can.
 
 use std::io::Write as _;
 use std::ops::Range;
@@ -20,7 +21,7 @@ pub(crate) const PROBE_ID: u32 = 0x6b62_fffe;
 /// Image id used for the canvas, including while a frame is only partly written.
 /// It is short, as every edit repeats it. The images that other programs left on
 /// the main screen are not affected, since the alternate screen has its own.
-const CANVAS_ID: u32 = 1;
+pub(crate) const CANVAS_ID: u32 = 1;
 /// zlib level: frames are optimized for size, since bandwidth is what limits
 /// the frame rate over ssh, and encoding happens in parallel.
 const ZLIB_LEVEL: i32 = 6;
@@ -98,6 +99,8 @@ pub(crate) struct Layout {
     pub rows: u16,
     /// Whether to clear the screen and place the image anew.
     pub place: bool,
+    /// Whether the terminal confirmed that it can copy through a second frame.
+    pub copies: bool,
 }
 
 /// Finishes a graphics command with up to 4096 base64 bytes per chunk.
@@ -151,6 +154,9 @@ pub(crate) struct Renderer {
     /// Per band, the PNG filter that compressed best when last compared.
     filters: [u8; MAX_BANDS],
     frames: usize,
+    /// Whether the canvas was given a second frame to copy through, which never
+    /// shows.
+    scratch: bool,
 }
 
 impl Renderer {
@@ -160,12 +166,13 @@ impl Renderer {
             threads: crate::sys::cpus(),
             filters: [UP; MAX_BANDS],
             frames: 0,
+            scratch: false,
         }
     }
 
     /// Appends the commands updating the screen to `pixels`, then keeps
-    /// `pixels` as the new reference frame and returns the previous one, and
-    /// whether the screen changes in several steps.
+    /// `pixels` as the new reference frame and returns the last one's buffer,
+    /// and whether the screen changes in several steps.
     pub(crate) fn frame(
         &mut self,
         pixels: Vec<u32>,
@@ -178,12 +185,15 @@ impl Renderer {
             cols,
             rows,
             place,
+            copies,
         } = layout;
+        let len = out.len();
         if place {
             // Replace the canvas inside the synchronized update.
             if !self.prev.is_empty() {
                 delete_canvas(out);
             }
+            self.scratch = false;
             self.prev.clear();
             self.prev.resize(pixels.len(), 0);
             let (blank, _) = png(vec![OPAQUE; pixels.len()], width, NONE, None);
@@ -194,6 +204,8 @@ impl Renderer {
             )
             .ok();
             payload(out, b"\x1b_Gq=2", &blank);
+        } else if copies || !self.scratch {
+            self.scroll(&pixels, width, out);
         }
 
         let bands = (height / MIN_BAND_HEIGHT).clamp(1, self.threads.min(MAX_BANDS));
@@ -238,11 +250,49 @@ impl Renderer {
                 encode(first);
             }),
         }
-        let several = place || edits.len() > 1;
+        let several = out.len() > len || edits.len() > 1;
         for (_, _, command) in edits {
             out.extend_from_slice(&command);
         }
         (std::mem::replace(&mut self.prev, pixels), several)
+    }
+
+    /// Copies content that moved, such as a scrolled page or a dragged map, to
+    /// its new place. What still differs after that is sent as usual.
+    fn scroll(&mut self, pixels: &[u32], width: usize, out: &mut Vec<u8>) {
+        // Parts of the screen can move differently, such as layers of a game.
+        for _ in 0..3 {
+            let Some((Rect { x, y, w, h }, offset)) = moved(&self.prev, pixels, width) else {
+                return;
+            };
+            // Copies go through a second frame, as they cannot overlap their
+            // source. A terminal may not support that, or lack the memory for
+            // another frame, so ask at the first move, and wait for the reply.
+            if !self.scratch {
+                self.scratch = true;
+                write!(
+                    out,
+                    "\x1b_Ga=f,i={CANVAS_ID},r=2,f=24,s=1,v=1,q=2;AAAA\x1b\\\
+                     \x1b_Ga=c,i={CANVAS_ID},r=1,c=2;\x1b\\"
+                )
+                .ok();
+                return;
+            }
+            let from = (y * width + x).wrapping_add_signed(offset);
+            let (from_x, from_y) = (from % width, from / width);
+            write!(
+                out,
+                "\x1b_Ga=c,i={CANVAS_ID},r=1,c=2,C=1,q=2\x1b\\\
+                 \x1b_Ga=c,i={CANVAS_ID},r=2,c=1,X={from_x},Y={from_y},x={x},y={y},w={w},h={h},C=1,q=2\x1b\\"
+            )
+            .ok();
+            for row in 0..h {
+                // In the order that reads rows before it overwrites them.
+                let row = if offset < 0 { h - 1 - row } else { row };
+                let from = from + row * width;
+                self.prev.copy_within(from..from + w, (y + row) * width + x);
+            }
+        }
     }
 }
 
@@ -337,6 +387,102 @@ fn damage(prev: &[u32], cur: &[u32], width: usize, y0: usize, y1: usize) -> Opti
         w: right - left,
         h: bottom - top + 1,
     })
+}
+
+/// Finds content that moved since the previous frame: where it is now, and the
+/// offset from there to the positions of the same pixels in the previous frame.
+///
+/// However far content moves, each column of it now crosses each row of where it
+/// was. So it is enough to look up spans of pixels from a few columns along a few
+/// rows, which limits the work for any content. Some moves are missed.
+fn moved(prev: &[u32], cur: &[u32], width: usize) -> Option<(Rect, isize)> {
+    const SPAN: usize = 32;
+    // About four pixels per row. If few of them changed, a search is not worth it.
+    let step = width / 4 + 1;
+    let sample = (0..cur.len() - 1).step_by(step);
+    let changed: Vec<usize> = sample.filter(|&i| cur[i] != prev[i]).collect();
+    if changed.len() < 10 {
+        return None;
+    }
+    let at_most = |n: usize| changed.iter().copied().step_by(changed.len().div_ceil(n));
+    // Pixels shift out of the hash after a span.
+    let roll = |hash: u64, pixel: &u32| (hash << (64 / SPAN)) ^ u64::from(*pixel);
+    let slot = |hash: u64| (hash.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - 13)) as usize;
+
+    // The hashes of spans in a few columns, and where they start.
+    let mut table = vec![(0, 0); 1 << 13];
+    let (start, end) = (changed[0] / width * width, changed[changed.len() - 1]);
+    let starts = at_most(8).flat_map(|i| (start + i % width..end).step_by(width));
+    for i in starts.take(1 << 12) {
+        let hash = cur[i..].iter().take(SPAN).fold(0, roll);
+        let seen = &mut table[slot(hash)];
+        // Content in two places does not tell how far it moved.
+        *seen = (hash, if seen.0 == hash && seen.1 != i { 0 } else { i });
+    }
+    // Look them up along a few rows of the previous frame.
+    let mut offsets = Vec::new();
+    for i in at_most(16) {
+        let mut hash = 0;
+        for (i, pixel) in (i..).zip(&prev[i..]).take(width) {
+            let before = hash;
+            hash = roll(before, pixel);
+            let (found, at) = table[slot(hash)];
+            // The hash stays the same in flat areas.
+            if found == hash && at != 0 && hash != before {
+                offsets.push((i + 1).wrapping_sub(SPAN + at) as isize);
+            }
+        }
+    }
+
+    // Take the offset at which most edges match, as flat areas do so by chance.
+    let equal = |i: usize, offset| prev.get(i.wrapping_add_signed(offset)) == Some(&cur[i]);
+    let edge = move |i, offset| equal(i, offset) && cur[i] != cur[i + 1] && equal(i + 1, offset);
+    let edges = |offset| at_most(256).filter(move |&i| edge(i, offset));
+    let few = offsets.iter().copied().step_by(offsets.len() / 64 + 1);
+    let offset = few.max_by_key(|&offset| edges(offset).count())?;
+    let mut rows = edges(offset).map(|i| i / width * width);
+    let (top, bottom) = (rows.next()?, rows.next_back()?);
+
+    // The columns and rows that have a source.
+    let (w, h) = (width as isize, (cur.len() / width) as isize);
+    let dy = (offset + w / 2).div_euclid(w);
+    let dx = offset - dy * w;
+    let xs = (-dx).max(0) as usize..(w - dx.max(0)) as usize;
+    let ys = (-dy).max(0) as usize..(h - dy.max(0)) as usize;
+    // Find the columns from some rows in between the edges. A pixel counts 1 if
+    // only a copy makes it right, and -1 if a copy makes it wrong.
+    let mut gains = vec![0; width];
+    let every = (bottom - top) / width / 128 + 1;
+    for row in (top + xs.start..bottom).step_by(every * width) {
+        let from = row.wrapping_add_signed(offset).min(prev.len());
+        let pixels = prev[from..].iter().zip(&prev[row..]).zip(&cur[row..]);
+        for (gain, ((from, prev), cur)) in gains[xs.clone()].iter_mut().zip(pixels) {
+            *gain += i32::from(from == cur) - i32::from(prev == cur);
+        }
+    }
+    let (_, x, w) = best_run(xs, &|x| gains[x]);
+    // Then find the rows from some of those columns in the same way.
+    let every = w / 128 + 1;
+    let gain = |i| i32::from(equal(i, offset)) - i32::from(prev[i] == cur[i]);
+    let row = |y| (x..x + w).step_by(every).map(|x| gain(y * width + x)).sum();
+    let (sum, y, h) = best_run(ys, &row);
+    // A smaller part of the change is not worth the commands and copying.
+    let enough = (changed.len() * step / 16).max(1024);
+    (sum * every as i32 >= enough as i32).then_some((Rect { x, y, w, h }, offset))
+}
+
+/// The part of a range in which the values have the greatest sum: that sum, the
+/// start and the length.
+fn best_run(range: Range<usize>, value: &dyn Fn(usize) -> i32) -> (i32, usize, usize) {
+    let (mut start, mut sum) = (range.start, 0);
+    let runs = range.map(|i| {
+        if sum < 0 {
+            (start, sum) = (i, 0);
+        }
+        sum += value(i);
+        (sum, start, i + 1 - start)
+    });
+    runs.max().unwrap_or_default()
 }
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -832,6 +978,82 @@ mod tests {
     }
 
     #[test]
+    fn moved_finds_a_pane_between_static_parts() {
+        let width = 200;
+        let prev: Vec<u32> = (0..200 * 150).map(noise).collect();
+        let pane = Rect {
+            x: 40,
+            y: 30,
+            w: 120,
+            h: 80,
+        };
+        let down = width as isize;
+        for offset in [10 * down, -10 * down, 7, -7, 25 * down - 30, 3 - 30 * down] {
+            let mut cur = prev.clone();
+            for y in pane.y..pane.y + pane.h {
+                let row = y * width + pane.x;
+                let from = row.wrapping_add_signed(offset);
+                cur[row..row + pane.w].copy_from_slice(&prev[from..from + pane.w]);
+            }
+            assert_eq!(moved(&prev, &cur, width), Some((pane, offset)));
+        }
+
+        let unrelated: Vec<u32> = prev.iter().rev().copied().collect();
+        for cur in [&prev, &unrelated, &vec![0; prev.len()]] {
+            assert_eq!(moved(&prev, cur, width), None);
+        }
+    }
+
+    #[test]
+    fn scrolled_content_is_copied() {
+        let page: Vec<u32> = (0..100 * 400).map(noise).collect();
+        let mut renderer = Renderer::new();
+        renderer.threads = 3;
+        let mut show = |top: usize, place, copies| {
+            let layout = Layout {
+                width: 100,
+                height: 200,
+                cols: 10,
+                rows: 3,
+                place,
+                copies,
+            };
+            let pixels = page[top * 100..][..100 * 200].to_vec();
+            let mut out = Vec::new();
+            let (_, several) = renderer.frame(pixels, layout, &mut out);
+            assert!(several, "copies and edits show in several steps");
+            String::from_utf8(out).expect("ASCII")
+        };
+
+        assert!(!show(50, true, false).contains("a=c"), "nothing moved yet");
+        let ask = "\x1b_Ga=f,i=1,r=2,f=24,s=1,v=1,q=2;AAAA\x1b\\\x1b_Ga=c,i=1,r=1,c=2;\x1b\\";
+        let first = show(60, false, false);
+        assert!(first.starts_with(ask), "the first move adds a second frame");
+        assert_eq!(
+            first.matches("a=c").count(),
+            1,
+            "no copy back before a reply"
+        );
+        assert!(!show(50, false, false).contains("a=c"), "asks only once");
+
+        // The rows copied, by where they were and are, and where the others start.
+        for (top, from, to, rows, new) in [(60, 10, 0, 190, 190), (30, 0, 30, 170, 0)] {
+            let out = show(top, false, true);
+            let copy = format!(
+                "\x1b_Ga=c,i=1,r=1,c=2,C=1,q=2\x1b\\\
+                 \x1b_Ga=c,i=1,r=2,c=1,X=0,Y={from},x=0,y={to},w=100,h={rows},C=1,q=2\x1b\\\
+                 \x1b_Ga=f,i=1,r=1,x=0,y={new},"
+            );
+            assert!(out.starts_with(&copy), "scrolled to {top}");
+            assert_eq!(out.matches("a=f,i=1").count(), 1, "one edit for new rows");
+        }
+
+        show(0, true, false);
+        let first = show(9, false, false);
+        assert!(first.starts_with(ask), "a new canvas has one frame");
+    }
+
+    #[test]
     fn commands_are_chunked() {
         let mut out = Vec::new();
         // The spec requires a=f on every chunk of animation frame data.
@@ -853,6 +1075,7 @@ mod tests {
             cols: 10,
             rows: 3,
             place: true,
+            copies: true,
         };
         let mut renderer = Renderer::new();
         renderer.threads = 3;

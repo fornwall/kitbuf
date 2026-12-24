@@ -27,7 +27,7 @@ const FRAME_END: &[u8] = b"\x1b[5n";
 /// A press of the A key in the kitty keyboard protocol.
 const KEY_A: &[u8] = b"\x1b[97u";
 /// Requests the fake terminal answers, besides kitty graphics commands.
-type Replies = [(&'static [u8], &'static [u8]); 7];
+type Replies = [(&'static [u8], &'static [u8]); 8];
 const REPLIES: Replies = [
     // Kitty keyboard protocol flags.
     (b"\x1b[?u", b"\x1b[?0u"),
@@ -41,6 +41,8 @@ const REPLIES: Replies = [
     // Modes that only tell how far the terminal is in a large frame.
     (b"\x1b[?1003$p", b"\x1b[?1003;1$y"),
     (b"\x1b[?1004$p", b"\x1b[?1004;1$y"),
+    // A copy to the second frame of the canvas.
+    (b"\x1b_Ga=c,i=1,r=1,c=2;", b"\x1b_Gi=1;OK\x1b\\"),
 ];
 
 #[test]
@@ -357,6 +359,38 @@ fn large_upload_waits_for_the_remote_terminal() {
         term.wrote(stopping, b"\x1b[?2026l"),
         "quit ended the interrupted synchronized update"
     );
+}
+
+#[test]
+fn moved_content_is_copied_if_the_terminal_confirms() {
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let mut window = Window::open(WindowOptions::default()).expect("open window");
+        fill_noise(&mut window);
+        let (width, _) = window.size();
+        loop {
+            window.present().expect("the frame is presented");
+            if next_input(&mut window).is_none() {
+                return;
+            }
+            window.pixels().rotate_left(8 * width);
+        }
+    }
+    // A terminal can lack the memory for a second frame.
+    let refusal: &[u8] = b"\x1b_Gi=1;ENOSPC:full\x1b\\";
+    for (reply, copied) in [(REPLIES[7].1, true), (refusal, false)] {
+        let mut replies = REPLIES;
+        replies[7].1 = reply;
+        let mut term =
+            FakeTerminal::start_with("moved_content_is_copied_if_the_terminal_confirms", replies);
+        for frame in 2..=3 {
+            term.pty.write_all(KEY_A).expect("a key press is written");
+            term.wait_for(Duration::from_secs(5), |t| t.frames == frame);
+        }
+        assert!(term.wrote(0, REPLIES[7].0), "the first move asks");
+        let copy = b"\x1b_Ga=c,i=1,r=2,c=1,X=0,Y=8,x=0,y=0,w=400,h=232,";
+        assert_eq!(term.wrote(0, copy), copied, "copied after the reply");
+        term.close();
+    }
 }
 
 #[test]
