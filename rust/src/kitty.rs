@@ -4,7 +4,8 @@
 //! Later frames only send the rectangles that changed, as edits of the image's
 //! root frame through the animation protocol (`a=f,r=1`). Changed rectangles
 //! are found per horizontal band. Small edits carry raw RGB bytes and larger
-//! rectangles are PNG encoded in parallel.
+//! rectangles are PNG encoded in parallel, with unchanged pixels transparent
+//! where that saves data.
 
 use std::io::Write as _;
 use std::thread;
@@ -38,6 +39,12 @@ const UP: u8 = 2;
 
 /// Only the low three bytes of a pixel are visible.
 const RGB_MASK: u32 = 0x00ff_ffff;
+/// Set in the pixels to encode, which are `0x01RRGGBB` or [`SKIP`].
+const OPAQUE: u32 = 0x0100_0000;
+/// A transparent pixel, which leaves the one on screen as it is.
+const SKIP: u32 = 0;
+/// Color changes that unchanged runs of pixels need on average to be skipped.
+const MIN_DETAIL: usize = 6;
 
 /// A rectangle in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,10 +56,6 @@ struct Rect {
 }
 
 impl Rect {
-    const fn full(w: usize, h: usize) -> Self {
-        Self { x: 0, y: 0, w, h }
-    }
-
     fn rows(self, pixels: &[u32], stride: usize) -> impl Iterator<Item = &[u32]> + Clone {
         pixels[self.y * stride..]
             .chunks_exact(stride)
@@ -157,7 +160,7 @@ impl Renderer {
             }
             self.prev.clear();
             self.prev.resize(pixels.len(), 0);
-            let (blank, _) = png(&self.prev, width, Rect::full(width, height), NONE, None);
+            let (blank, _) = png(vec![OPAQUE; pixels.len()], width, NONE, None);
             out.extend_from_slice(b"\x1b[0m\x1b[2J\x1b[H");
             write!(
                 out,
@@ -169,15 +172,15 @@ impl Renderer {
 
         let bands = (height / MIN_BAND_HEIGHT).clamp(1, self.threads.min(MAX_BANDS));
         let band_height = height.div_ceil(bands);
+        let prev = &self.prev;
         let mut dirty = Vec::new();
         for (band, filter) in self.filters[..bands].iter_mut().enumerate() {
             let y = band * band_height;
-            let Some(rect) = damage(&self.prev, &pixels, width, y, (y + band_height).min(height))
-            else {
+            let Some(rect) = damage(prev, &pixels, width, y, (y + band_height).min(height)) else {
                 continue;
             };
             if rect.w * rect.h <= RAW_PIXELS {
-                edit_header(out, rect);
+                edit_header(out, rect, false);
                 write!(out, "f=24,s={},v={}", rect.w, rect.h).ok();
                 let mut rgb = [0; RAW_PIXELS * 3];
                 let data = &mut rgb[..rect.w * rect.h * 3];
@@ -186,7 +189,7 @@ impl Renderer {
                 }
                 payload(out, b"\x1b_Ga=f,q=2", data);
             } else {
-                dirty.push((rect, filter, Vec::new()));
+                dirty.push((rect, filter, Vec::new(), false));
             }
         }
 
@@ -196,9 +199,11 @@ impl Renderer {
             .is_multiple_of(COMPARE_EVERY)
             .then(|| 1 + (self.frames / COMPARE_EVERY % 2) as u8);
         self.frames = self.frames.wrapping_add(1);
-        let encode = |(rect, filter, data): &mut (Rect, &mut u8, Vec<u8>)| {
+        let encode = |(rect, filter, data, blend): &mut (Rect, &mut u8, Vec<u8>, bool)| {
+            let visible = visible(prev, &pixels, width, *rect);
+            *blend = visible.contains(&SKIP);
             let other = step.map(|step| (**filter + step) % 3);
-            (*data, **filter) = png(&pixels, width, *rect, **filter, other);
+            (*data, **filter) = png(visible, rect.w, **filter, other);
         };
         match dirty.as_mut_slice() {
             [] => {}
@@ -210,8 +215,8 @@ impl Renderer {
                 encode(first);
             }),
         }
-        for (rect, _, data) in dirty {
-            edit_header(out, rect);
+        for (rect, _, data, blend) in dirty {
+            edit_header(out, rect, blend);
             out.extend_from_slice(b"f=100");
             payload(out, b"\x1b_Ga=f,q=2", &data);
         }
@@ -219,10 +224,12 @@ impl Renderer {
     }
 }
 
-fn edit_header(out: &mut Vec<u8>, rect: Rect) {
+fn edit_header(out: &mut Vec<u8>, rect: Rect, blend: bool) {
+    // Overwriting is faster than blending, but would clear skipped pixels.
+    let compose = if blend { "" } else { "X=1," };
     write!(
         out,
-        "\x1b_Ga=f,i={CANVAS_ID},r=1,x={},y={},X=1,q=2,",
+        "\x1b_Ga=f,i={CANVAS_ID},r=1,x={},y={},{compose}q=2,",
         rect.x, rect.y
     )
     .ok();
@@ -328,11 +335,45 @@ fn png_chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc.to_be_bytes());
 }
 
+/// The pixels of a changed rectangle, with [`SKIP`] for those left out.
+///
+/// The rectangle also covers pixels that did not change. Runs of them in a row
+/// are left out if they have [`MIN_DETAIL`] on average, such as a photo behind
+/// a moving sprite. Otherwise the edges of the holes would cost more than the
+/// runs, since flat areas and gradients compress to almost nothing.
+fn visible(prev: &[u32], pixels: &[u32], stride: usize, rect: Rect) -> Vec<u32> {
+    let mut visible = Vec::with_capacity(rect.w * rect.h);
+    let (mut runs, mut detail) = (Vec::new(), 0);
+    for (old, new) in rect.rows(prev, stride).zip(rect.rows(pixels, stride)) {
+        let row = visible.len();
+        visible.extend(new.iter().map(|p| p & RGB_MASK | OPAQUE));
+        let mut start = row;
+        for (x, end) in (row..=visible.len()).enumerate() {
+            if x < rect.w && (old[x] ^ new[x]) & RGB_MASK == 0 {
+                continue;
+            }
+            let run = visible[start..end].windows(2);
+            let changes = run.filter(|pair| pair[0] != pair[1]).count();
+            if changes > 0 {
+                runs.push(start..end);
+                detail += changes;
+            }
+            start = end + 1;
+        }
+    }
+    if detail >= MIN_DETAIL * runs.len() {
+        for run in runs {
+            visible[run].fill(SKIP);
+        }
+    }
+    visible
+}
+
 /// The sorted PNG palette, empty when truecolor is needed.
-fn palette<'a>(rows: impl Iterator<Item = &'a [u32]>) -> Vec<u32> {
+fn palette(pixels: &[u32]) -> Vec<u32> {
     let mut colors = Vec::new();
     let mut last = None;
-    for p in rows.flatten().map(|p| p & RGB_MASK) {
+    for &p in pixels {
         if last == Some(p) {
             continue;
         }
@@ -347,22 +388,29 @@ fn palette<'a>(rows: impl Iterator<Item = &'a [u32]>) -> Vec<u32> {
     colors
 }
 
-/// Encodes a rectangle of `0x00RRGGBB` pixels as a PNG, with the same filter
-/// type for every row. Returns the image and the filter used. When comparing
-/// filters, both candidates compress the same packed pixels.
+/// Encodes pixels as a PNG, with the same filter type for every row. Returns
+/// the image and the filter used. When comparing filters, both candidates
+/// compress the same packed pixels.
 ///
 /// Up to 256 colors are sent as indices into a palette, packed into as few
 /// bits as they fit in. The palette is sorted, so that similar colors tend to
-/// get close indices, which the filters can then predict.
-fn png(
-    pixels: &[u32],
-    stride: usize,
-    rect: Rect,
-    mut filter: u8,
-    other: Option<u8>,
-) -> (Vec<u8>, u8) {
-    let rows = rect.rows(pixels, stride);
-    let palette = palette(rows.clone());
+/// get close indices, which the filters can then predict. [`SKIP`] is a color
+/// like the others, except that the PNG declares it to be transparent.
+fn png(mut pixels: Vec<u32>, width: usize, mut filter: u8, other: Option<u8>) -> (Vec<u8>, u8) {
+    let palette = palette(&pixels);
+    let mut transparent = Vec::new();
+    if palette.first() == Some(&SKIP) {
+        transparent = vec![0];
+    } else if palette.is_empty() && pixels.contains(&SKIP) {
+        // Truecolor has no color to spare, so take one that no pixel has.
+        let unused = |color: &u32| !pixels.contains(&(color | OPAQUE));
+        let color = (0..=RGB_MASK).find(unused).unwrap_or_default();
+        for p in pixels.iter_mut().filter(|p| **p == SKIP) {
+            *p = color;
+        }
+        let [_, r, g, b] = color.to_be_bytes();
+        transparent = vec![0, r, 0, g, 0, b];
+    }
     let bits: usize = match palette.len() {
         0 => 24,
         1..=2 => 1,
@@ -372,8 +420,10 @@ fn png(
     };
     // Filters work on bytes, with whole pixels to the left when they fit.
     let bpp = bits.div_ceil(8);
-    let row_len = (rect.w * bits).div_ceil(8);
-    let mut scanlines = vec![0; (row_len + 1) * rect.h];
+    let row_len = (width * bits).div_ceil(8);
+    let height = pixels.len() / width;
+    let mut scanlines = vec![0; (row_len + 1) * height];
+    let rows = pixels.chunks_exact(width);
     for (row, scanline) in rows.zip(scanlines.chunks_exact_mut(row_len + 1)) {
         let cur = &mut scanline[1..];
         match palette.as_slice() {
@@ -381,7 +431,7 @@ fn png(
             [_] => {} // Every index is already zero.
             colors => {
                 let mut last = (colors[0], 0);
-                for (x, p) in row.iter().map(|p| p & RGB_MASK).enumerate() {
+                for (x, &p) in row.iter().enumerate() {
                     if p != last.0 {
                         last = (p, colors.partition_point(|&c| c < p) as u8);
                     }
@@ -400,11 +450,11 @@ fn png(
         (filter, idat) = (f, data);
     }
     let mut ihdr = [0; 13];
-    ihdr[..4].copy_from_slice(&(rect.w as u32).to_be_bytes());
-    ihdr[4..8].copy_from_slice(&(rect.h as u32).to_be_bytes());
+    ihdr[..4].copy_from_slice(&(width as u32).to_be_bytes());
+    ihdr[4..8].copy_from_slice(&(height as u32).to_be_bytes());
     ihdr[8] = bits.min(8) as u8; // bit depth
     ihdr[9] = if palette.is_empty() { 2 } else { 3 }; // indexed or truecolor
-    let mut out = Vec::with_capacity(idat.len() + 69 + 3 * palette.len());
+    let mut out = Vec::with_capacity(idat.len() + 87 + 3 * palette.len());
     out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
     png_chunk(&mut out, *b"IHDR", &ihdr);
     if !palette.is_empty() {
@@ -412,6 +462,9 @@ fn png(
         let plte = &mut bytes[..palette.len() * 3];
         rgb_bytes(&palette, plte);
         png_chunk(&mut out, *b"PLTE", plte);
+    }
+    if !transparent.is_empty() {
+        png_chunk(&mut out, *b"tRNS", &transparent);
     }
     png_chunk(&mut out, *b"IDAT", &idat);
     png_chunk(&mut out, *b"IEND", &[]);
@@ -467,11 +520,12 @@ mod tests {
         assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
     }
 
-    /// The bit depth, color type, palette and filtered rows of a PNG, after
-    /// checking its signature and checksums.
-    fn decode(data: &[u8]) -> (u8, u8, Vec<u8>, Vec<u8>) {
+    /// The bit depth, color type, palette, transparent colors and filtered rows
+    /// of a PNG, after checking its signature and checksums.
+    fn decode((data, _): &(Vec<u8>, u8)) -> (u8, u8, Vec<u8>, Vec<u8>, Vec<u8>) {
         assert_eq!(&data[..8], b"\x89PNG\r\n\x1a\n", "signature");
-        let (mut header, mut palette, mut rows) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut header, mut palette) = (Vec::new(), Vec::new());
+        let (mut transparent, mut rows) = (Vec::new(), Vec::new());
         let mut rest = &data[8..];
         while let Some((len, tail)) = rest.split_first_chunk::<4>() {
             let (chunk, tail) = tail.split_at(4 + u32::from_be_bytes(*len) as usize);
@@ -481,6 +535,7 @@ mod tests {
             match kind {
                 b"IHDR" => header = body.to_vec(),
                 b"PLTE" => palette = body.to_vec(),
+                b"tRNS" => transparent = body.to_vec(),
                 b"IDAT" => {
                     rows = miniz_oxide::inflate::decompress_to_vec_zlib(body).expect("valid zlib");
                 }
@@ -488,74 +543,98 @@ mod tests {
             }
             rest = tail;
         }
-        (header[8], header[9], palette, rows)
+        (header[8], header[9], palette, transparent, rows)
     }
 
     #[test]
     fn png_has_true_color_above_256_colors() {
         // Two rows of 257 colors: blue counting up, then the same with red.
         let pixels: Vec<u32> = (0..2 * 257)
-            .map(|i| ((i / 257) << 16) | (i % 257))
+            .map(|i| OPAQUE | ((i / 257) << 16) | (i % 257))
             .collect();
         let row = |i: u32| [0, (i >> 8) as u8, i as u8];
-        let rect = Rect::full(257, 2);
         let mut up = vec![UP];
         up.extend((0..257).flat_map(row));
         up.push(UP);
         up.extend([1, 0, 0].repeat(257));
         assert_eq!(
-            decode(&png(&pixels, 257, rect, UP, None).0),
-            (8, 2, vec![], up)
+            decode(&png(pixels.clone(), 257, UP, None)),
+            (8, 2, vec![], vec![], up)
         );
         let mut sub = vec![SUB, 0, 0, 0];
         sub.extend([0, 0, 1].repeat(255));
         sub.extend([0, 1, 1]);
-        let rect = Rect { h: 1, ..rect };
-        let (image, filter) = png(&pixels, 257, rect, NONE, Some(SUB));
-        assert_eq!(filter, SUB, "the gradient compresses better with SUB");
-        assert_eq!(decode(&image), (8, 2, vec![], sub));
+        let image = png(pixels[..257].to_vec(), 257, NONE, Some(SUB));
+        assert_eq!(image.1, SUB, "the gradient compresses better with SUB");
+        assert_eq!(decode(&image), (8, 2, vec![], vec![], sub));
+
+        // The first color that no pixel has marks the pixels to skip.
+        let mut pixels = pixels;
+        pixels[1] = SKIP;
+        let (.., transparent, rows) = decode(&png(pixels, 257, NONE, None));
+        assert_eq!(transparent, [0, 0, 0, 0, 0, 1]);
+        assert_eq!(rows[..10], [NONE, 0, 0, 0, 0, 0, 1, 0, 0, 2]);
     }
 
     #[test]
     fn png_packs_palette_indices() {
-        let pixels = [0x0011_2233, 0x0044_5566, 0x0077_8899, 0x00aa_bbcc];
-        let column = Rect {
-            x: 1,
-            y: 0,
-            w: 1,
-            h: 2,
-        };
-        let palette = vec![0x44, 0x55, 0x66, 0xaa, 0xbb, 0xcc];
         // One bit per pixel: index 0, then index 1.
-        let plain = vec![NONE, 0, NONE, 0x80];
+        let column = vec![0x0144_5566, 0x01aa_bbcc];
+        let palette = vec![0x44, 0x55, 0x66, 0xaa, 0xbb, 0xcc];
         assert_eq!(
-            decode(&png(&pixels, 2, column, NONE, None).0),
-            (1, 3, palette, plain)
+            decode(&png(column, 1, NONE, None)),
+            (1, 3, palette, vec![], vec![NONE, 0, NONE, 0x80])
         );
         // Two bits per pixel, sorted by color: indices 0 1, then 2 3.
-        let square = Rect {
-            x: 0,
-            w: 2,
-            ..column
-        };
+        let square = vec![0x0111_2233, 0x0144_5566, 0x0177_8899, 0x01aa_bbcc];
         let palette = (0x11..=0xcc).step_by(0x11).collect();
         let up = vec![UP, 0b0001_0000, UP, 0b1010_0000];
         assert_eq!(
-            decode(&png(&pixels, 2, square, UP, None).0),
-            (2, 3, palette, up)
+            decode(&png(square, 2, UP, None)),
+            (2, 3, palette, vec![], up)
         );
-        // Varying the padding byte must not expand the palette.
-        let padded = [0x0011_2233, 0xff11_2233];
-        let padded = decode(&png(&padded, 2, Rect::full(2, 1), UP, None).0);
-        assert_eq!(padded, (1, 3, vec![0x11, 0x22, 0x33], vec![UP, 0]));
+        // Skipped pixels are the first color, and the only transparent one.
+        let skips = vec![0x0111_2233, SKIP];
+        assert_eq!(
+            decode(&png(skips, 2, NONE, None)),
+            (
+                1,
+                3,
+                vec![0, 0, 0, 0x11, 0x22, 0x33],
+                vec![0],
+                vec![NONE, 0x80]
+            )
+        );
         // A byte per pixel from 17 colors, so sub takes the byte on the left.
-        let pixels: Vec<u32> = (0..17).rev().collect();
-        let row = Rect::full(17, 1);
-        let (depth, kind, palette, sub) = decode(&png(&pixels, 17, row, SUB, None).0);
+        let pixels = (0..17).rev().map(|p| OPAQUE | p).collect();
+        let (depth, kind, palette, _, sub) = decode(&png(pixels, 17, SUB, None));
         assert_eq!((depth, kind, palette.len()), (8, 3, 3 * 17), "header");
         let mut expected = vec![SUB, 16];
         expected.extend([0xff; 16]);
         assert_eq!(sub, expected, "indices 16 down to 0");
+    }
+
+    #[test]
+    fn unchanged_details_are_skipped() {
+        let rect = Rect {
+            x: 1,
+            y: 0,
+            w: 9,
+            h: 1,
+        };
+        let shown = |prev: &[u32], cur: &[u32]| visible(prev, cur, 10, rect);
+        // Between two changed pixels, seven have six color changes.
+        let prev: Vec<u32> = (0..10).collect();
+        let mut cur: Vec<u32> = prev.iter().map(|p| 0xff00_0000 | p).collect();
+        (cur[1], cur[9]) = (0x12_3456, 0x65_4321);
+        let mut expected = vec![SKIP; 9];
+        (expected[0], expected[8]) = (0x0112_3456, 0x0165_4321);
+        assert_eq!(shown(&prev, &cur), expected, "padding is not a change");
+        // One change less is not worth it.
+        let (mut prev, mut cur) = (prev, cur);
+        (prev[5], cur[5]) = (4, 4);
+        let opaque: Vec<u32> = cur[1..].iter().map(|p| p & RGB_MASK | OPAQUE).collect();
+        assert_eq!(shown(&prev, &cur), opaque);
     }
 
     #[test]
