@@ -265,7 +265,7 @@ pub(crate) struct Dialog {
     message: Box<str>,
     width: i32,
     height: i32,
-    ok_focused: bool,
+    pub(crate) ok_focused: bool,
 }
 
 struct DialogLayout {

@@ -539,6 +539,8 @@ impl Window {
             }
             _ => return,
         };
+        let focus = |dialog: &Option<Dialog>| dialog.as_ref().map(|dialog| dialog.ok_focused);
+        let before = focus(&self.dialog);
         let choice = match (&mut self.dialog, &event) {
             (Some(dialog), Event::Key(key)) => dialog.key(key),
             (Some(dialog), Event::Mouse(mouse)) => {
@@ -549,11 +551,12 @@ impl Window {
                 return;
             }
         };
-        self.redraw = true;
         if let Some(ok) = choice {
             self.dialog = None;
             self.events.push_back(Event::Dialog { ok });
         }
+        // Most input, such as mouse moves, leaves the dialog as it is.
+        self.redraw |= focus(&self.dialog) != before;
     }
 
     fn map_mouse(&self, raw: RawMouse) -> MouseEvent {

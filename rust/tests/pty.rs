@@ -666,6 +666,34 @@ fn input_that_arrives_with_a_wake_comes_after_it() {
     term.close();
 }
 
+#[test]
+fn dialog_redraws_only_if_it_changes() {
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let mut window = Window::open(WindowOptions::default()).expect("open window");
+        window.dialog("Continue?");
+        // The mouse moves outside the buttons before a key closes the dialog.
+        for expected in [Event::Redraw, Event::Dialog { ok: true }, Event::Redraw] {
+            let event = window.next_event().expect("the terminal works");
+            assert_eq!(event, Some(expected));
+            if event == Some(Event::Redraw) {
+                window.present().expect("the frame is presented");
+            }
+        }
+        while next_input(&mut window).is_some() {}
+        return;
+    }
+    let mut term = FakeTerminal::start("dialog_redraws_only_if_it_changes");
+    term.pty
+        .write_all(b"\x1b[<35;1;1M")
+        .expect("a mouse move is written");
+    term.run_for(Duration::from_millis(200));
+    term.pty
+        .write_all(b"\x1b[121u")
+        .expect("a key press is written");
+    term.wait_for(Duration::from_secs(5), |t| t.frames == 2);
+    term.close();
+}
+
 /// Wakes the window from a new thread after `delay`.
 fn wake_after(waker: Waker, delay: Duration) -> thread::JoinHandle<()> {
     thread::spawn(move || {
