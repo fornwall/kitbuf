@@ -10,7 +10,9 @@
 use std::io::Write as _;
 use std::thread;
 
-use miniz_oxide::deflate::compress_to_vec_zlib;
+use miniz_oxide::deflate::core::{
+    CompressionStrategy, CompressorOxide, TDEFLFlush, compress, create_comp_flags_from_zip_params,
+};
 
 /// Image id used when probing for protocol support.
 pub(crate) const PROBE_ID: u32 = 0x6b62_fffe;
@@ -18,7 +20,7 @@ pub(crate) const PROBE_ID: u32 = 0x6b62_fffe;
 const CANVAS_ID: u32 = 0x6b62_0001;
 /// zlib level: frames are optimized for size, since bandwidth is what limits
 /// the frame rate over ssh, and encoding happens in parallel.
-const ZLIB_LEVEL: u8 = 6;
+const ZLIB_LEVEL: i32 = 6;
 /// Up to this many raw RGB pixels fit in less space than the PNG headers alone.
 const RAW_PIXELS: usize = 16;
 /// Upper limit of bands encoded in parallel (and so of frame edits per frame).
@@ -497,7 +499,31 @@ fn compress_rows(mut rows: Vec<u8>, stride: usize, bpp: usize, filter: u8) -> Ve
             }
         }
     }
-    compress_to_vec_zlib(&rows, ZLIB_LEVEL)
+    zlib(&rows)
+}
+
+fn zlib(data: &[u8]) -> Vec<u8> {
+    let deflate = |strategy: CompressionStrategy| {
+        let flags = create_comp_flags_from_zip_params(ZLIB_LEVEL, 1, strategy.into());
+        // Data that does not compress grows by at most a bit per byte.
+        let mut out = vec![0; data.len() + data.len() / 8 + 64];
+        let mut compressor = CompressorOxide::new(flags);
+        let (_, _, len) = compress(&mut compressor, data, &mut out, TDEFLFlush::Finish);
+        out.truncate(len);
+        out
+    };
+    let out = deflate(CompressionStrategy::Default);
+    // Ghostty 1.4 drops an image whose data has no repeats, as is common for
+    // small ones with many colors. It refuses a block that comes with its own
+    // codes but has none for distances: https://github.com/google/wuffs/issues/306
+    // The header tells the kind of block (bits 1 and 2) and if there is at most
+    // one distance (none of bits 8 to 12). Without distances, each byte takes a
+    // bit or more, unlike in the long runs that need only one.
+    let header = u16::from_le_bytes([out[2], out[3]]);
+    if header & 0b1_1111_0000_0110 == 0b100 && out.len() > data.len() / 8 {
+        return deflate(CompressionStrategy::Fixed);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -612,6 +638,24 @@ mod tests {
         let mut expected = vec![SUB, 16];
         expected.extend([0xff; 16]);
         assert_eq!(sub, expected, "indices 16 down to 0");
+    }
+
+    #[test]
+    fn data_without_repeats_has_no_codes_of_its_own() {
+        let first_block = |data: &[u8]| {
+            let out = zlib(data);
+            let inflated = miniz_oxide::inflate::decompress_to_vec_zlib(&out).expect("valid zlib");
+            assert_eq!(inflated, data);
+            (out[2] & 0b110 == 0b100, out.len())
+        };
+        // The numbers up to 31 in four orders, without a sequence of three twice.
+        let literals: Vec<u8> = (0..128u32)
+            .map(|i| (i * (i / 32 * 2 + 1) % 32) as u8)
+            .collect();
+        assert!(!first_block(&literals).0, "literals only");
+        assert!(first_block(&literals.repeat(2)).0, "repeats");
+        let (own_codes, len) = first_block(&[0; 10_000]);
+        assert!(own_codes && len < 40, "a run, which needs one distance");
     }
 
     #[test]
