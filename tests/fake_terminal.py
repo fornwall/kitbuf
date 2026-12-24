@@ -32,7 +32,7 @@ REPLIES = {
 LONGEST_REPLY = max(map(len, REPLIES))
 # Ctrl+c in the kitty keyboard protocol, which closes the window.
 CTRL_C = b"\x1b[99;5u"
-CANVAS_ID = str(0x6B62_0001)
+CANVAS_ID = "1"
 COMMAND = re.compile(rb"\x1b_G([^;\x1b]*);([^\x1b]*)\x1b\\")
 
 

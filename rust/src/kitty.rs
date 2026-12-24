@@ -17,7 +17,9 @@ use miniz_oxide::deflate::core::{
 /// Image id used when probing for protocol support.
 pub(crate) const PROBE_ID: u32 = 0x6b62_fffe;
 /// Image id used for the canvas, including while a frame is only partly written.
-const CANVAS_ID: u32 = 0x6b62_0001;
+/// It is short, as every edit repeats it. The images that other programs left on
+/// the main screen are not affected, since the alternate screen has its own.
+const CANVAS_ID: u32 = 1;
 /// zlib level: frames are optimized for size, since bandwidth is what limits
 /// the frame rate over ssh, and encoding happens in parallel.
 const ZLIB_LEVEL: i32 = 6;
@@ -83,7 +85,7 @@ fn payload(out: &mut Vec<u8>, continuation: &[u8], mut rest: &[u8]) {
     const RAW_CHUNK: usize = 3072;
     loop {
         let (chunk, tail) = rest.split_at(rest.len().min(RAW_CHUNK));
-        out.extend_from_slice(if tail.is_empty() { b",m=0;" } else { b",m=1;" });
+        out.extend_from_slice(if tail.is_empty() { b";" } else { b",m=1;" });
         base64(chunk, out);
         out.extend_from_slice(b"\x1b\\");
         if tail.is_empty() {
@@ -724,12 +726,12 @@ mod tests {
         };
         let noise = |i: u32| (i * i * 7919) >> 3 & RGB_MASK;
         let pixels: Vec<u32> = (0..16).map(noise).collect();
-        assert_eq!(form(&pixels), "f=24,s=16,v=1,m=0", "no repeats");
+        assert_eq!(form(&pixels), "f=24,s=16,v=1", "no repeats");
         let pixels: Vec<u32> = (0..256).map(|i| noise(i) & 0x40_4040).collect();
-        assert_eq!(form(&pixels), "f=24,s=16,v=16,o=z,m=0", "a few colors");
+        assert_eq!(form(&pixels), "f=24,s=16,v=16,o=z", "a few colors");
         let gradient = |i: u32| (i % 16 * 3) << 16 | (i / 16 * 2) << 8 | (i % 16 + i / 16);
         let pixels: Vec<u32> = (0..1024).map(gradient).collect();
-        assert_eq!(form(&pixels), "f=100,X=1,m=0", "a gradient");
+        assert_eq!(form(&pixels), "f=100,X=1", "a gradient");
     }
 
     #[test]
@@ -758,7 +760,7 @@ mod tests {
         out.extend_from_slice(b"\x1b_Ga=f,i=1");
         payload(&mut out, b"\x1b_Ga=f,q=2", &[0; 5000]);
         let expected = format!(
-            "\x1b_Ga=f,i=1,m=1;{}\x1b\\\x1b_Ga=f,q=2,m=0;{}=\x1b\\",
+            "\x1b_Ga=f,i=1,m=1;{}\x1b\\\x1b_Ga=f,q=2;{}=\x1b\\",
             "A".repeat(4096),
             "A".repeat(2571),
         );
@@ -798,7 +800,7 @@ mod tests {
         for position in [",x=4,y=0,", ",x=2,y=130,"] {
             let edit = edits.next().expect("frame edit");
             assert!(edit.contains(position), "{position}");
-            assert!(edit.contains("f=24,s=1,v=1,m=0;EjRW"), "one raw RGB pixel");
+            assert!(edit.contains("f=24,s=1,v=1;EjRW"), "one raw RGB pixel");
         }
         assert!(edits.next().is_none(), "only two bands changed");
 
