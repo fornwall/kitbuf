@@ -575,7 +575,7 @@ fn wakes_get_through_to_a_stalled_terminal() {
         return;
     }
     let mut replies = REPLIES;
-    replies[4].1 = b""; // Acknowledge no frames.
+    replies[4].1 = KEY_A; // Answer frames, but do not acknowledge them.
     let mut term = FakeTerminal::start_with("wakes_get_through_to_a_stalled_terminal", replies);
     // The child closes the window itself.
     term.wait_exit(0);
@@ -590,14 +590,18 @@ fn wakes_get_through_to_a_stalled_terminal() {
 /// for more frames, and skip a frame that waits for room.
 fn wake_stalled() {
     let mut window = Window::open(WindowOptions::default()).expect("open window");
-    for _ in 0..2 {
-        assert_eq!(
-            window.next_event().expect("the terminal works"),
-            Some(Event::Redraw),
-            "a frame with room"
-        );
-        window.present().expect("the frame is presented");
-        window.request_redraw();
+    // Go on once the terminal has both frames, as closing drops unsent ones.
+    let (mut frames, mut answers) = (0, 0);
+    while frames < 2 || answers < 2 {
+        match window.next_event().expect("the terminal works") {
+            Some(Event::Redraw) => {
+                window.present().expect("the frame is presented");
+                window.request_redraw();
+                frames += 1;
+            }
+            Some(Event::Key(_)) => answers += 1,
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     // The redraw waits for room, which never comes.
