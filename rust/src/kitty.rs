@@ -164,13 +164,14 @@ impl Renderer {
     }
 
     /// Appends the commands updating the screen to `pixels`, then keeps
-    /// `pixels` as the new reference frame and returns the previous one.
+    /// `pixels` as the new reference frame and returns the previous one, and
+    /// whether the screen changes in several steps.
     pub(crate) fn frame(
         &mut self,
         pixels: Vec<u32>,
         layout: Layout,
         out: &mut Vec<u8>,
-    ) -> Vec<u32> {
+    ) -> (Vec<u32>, bool) {
         let Layout {
             width,
             height,
@@ -237,10 +238,11 @@ impl Renderer {
                 encode(first);
             }),
         }
+        let several = place || edits.len() > 1;
         for (_, _, command) in edits {
             out.extend_from_slice(&command);
         }
-        std::mem::replace(&mut self.prev, pixels)
+        (std::mem::replace(&mut self.prev, pixels), several)
     }
 }
 
@@ -856,7 +858,8 @@ mod tests {
         renderer.threads = 3;
         let mut pixels = vec![0xff00_0000; layout.width * layout.height];
         let mut out = Vec::new();
-        renderer.frame(pixels.clone(), layout, &mut out);
+        let (_, several) = renderer.frame(pixels.clone(), layout, &mut out);
+        assert!(several, "the screen is cleared before the image is placed");
         let placement = str::from_utf8(&out).expect("ASCII");
         assert!(
             placement.contains("\x1b[0m\x1b[2J\x1b[H\x1b_Ga=T,"),
@@ -871,7 +874,8 @@ mod tests {
         pixels[4] = 0xff12_3456;
         pixels[130 * layout.width + 90] = 0x12_3456;
         out.clear();
-        renderer.frame(pixels.clone(), layout, &mut out);
+        let (_, several) = renderer.frame(pixels.clone(), layout, &mut out);
+        assert!(several, "two edits");
         let mut edits = str::from_utf8(&out).expect("ASCII").split("a=f,").skip(1);
         for position in [",x=4,y=0,", ",x=90,y=130,"] {
             let edit = edits.next().expect("frame edit");
@@ -884,7 +888,8 @@ mod tests {
         pixels[63 * layout.width + 4] = 1;
         pixels[64 * layout.width + 2] = 1;
         out.clear();
-        renderer.frame(pixels.clone(), layout, &mut out);
+        let (_, several) = renderer.frame(pixels.clone(), layout, &mut out);
+        assert!(!several, "one edit");
         let edits = str::from_utf8(&out).expect("ASCII");
         assert_eq!(edits.matches("a=f,").count(), 1, "{edits}");
         assert!(edits.contains(",x=2,y=63,q=2,f=24,s=3,v=2"), "{edits}");

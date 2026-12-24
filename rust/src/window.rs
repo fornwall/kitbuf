@@ -950,13 +950,14 @@ fn writer(file: &File, queue: &Mutex<Queue>, pace_uploads: bool) -> io::Result<(
                 text,
             } => {
                 out.extend_from_slice(SYNC_BEGIN);
-                let old = renderer.frame(pixels, layout, &mut out);
+                let (old, several) = renderer.frame(pixels, layout, &mut out);
                 lock_queue(queue).spare = old;
-                if out.len() == SYNC_BEGIN.len() && text.is_empty() {
-                    out.clear();
-                } else {
+                if several || !text.is_empty() {
                     out.extend_from_slice(&text);
                     out.extend_from_slice(SYNC_END);
+                } else {
+                    // A single edit shows all at once anyway.
+                    out.drain(..SYNC_BEGIN.len());
                 }
                 out.extend_from_slice(b"\x1b[5n");
             }

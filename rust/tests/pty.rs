@@ -157,9 +157,15 @@ fn idle_window_waits_for_input() {
 
     // A key press asks for one more. The child checks that it used no CPU
     // time to speak of while it waited.
+    let start = term.written.len();
     term.pty.write_all(KEY_A).expect("a key press is written");
     term.run_for(Duration::from_secs(1));
     assert_eq!(term.frames, 2, "frames after a key press:\n{}", term.tail());
+    assert_eq!(
+        str::from_utf8(&term.written[start..]),
+        Ok("\x1b_Ga=f,i=1,r=1,x=0,y=0,q=2,f=24,s=1,v=1;AAAA\x1b\\\x1b[5n"),
+        "one pixel turns black, without a synchronized update"
+    );
     term.close();
 }
 
