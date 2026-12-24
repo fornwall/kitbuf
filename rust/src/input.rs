@@ -45,6 +45,10 @@ pub struct KeyEvent {
     /// Whether this is a press, a repeat or a release.
     pub state: KeyState,
     /// The text this key press produced, if any (`"A"` for shift+a).
+    ///
+    /// Text typed without a key, as with an input method or an on-screen
+    /// keyboard, comes as a press of each character, and no release follows.
+    /// Pasted text is ignored.
     pub text: Option<String>,
 }
 
@@ -192,6 +196,10 @@ pub(crate) enum Input {
     /// A key event, and the number that tells apart the keys with the same
     /// [`Key`], such as left and right shift.
     Key(KeyEvent, u32),
+    /// A character typed without a key.
+    Text(char),
+    /// The start (`true`) or end (`false`) of pasted text.
+    Paste(bool),
     Mouse(RawMouse),
     Focus(bool),
     /// Terminal size, from an in-band resize report (mode 2048) or polling.
@@ -227,16 +235,22 @@ const ESC: u8 = 0x1b;
 #[derive(Debug, Default)]
 pub(crate) struct Parser {
     buf: Vec<u8>,
+    /// Whether text that comes now is pasted, not typed.
+    pasting: bool,
 }
 
 impl Parser {
     /// Parses complete events and keeps the unfinished suffix for the next read.
+    /// Skips pasted text, but not the replies that can come in the middle of it.
     pub(crate) fn push(&mut self, bytes: &[u8], out: &mut VecDeque<Input>) {
         self.buf.extend_from_slice(bytes);
         let mut rest = self.buf.as_slice();
         while let Some((len, input)) = parse_one(rest) {
-            if let Some(input) = input {
-                out.push_back(input);
+            match input {
+                Some(Input::Paste(start)) => self.pasting = start,
+                Some(Input::Text(_)) if self.pasting => {}
+                Some(input) => out.push_back(input),
+                None => {}
             }
             rest = &rest[len..];
         }
@@ -249,18 +263,30 @@ type Parsed = (usize, Option<Input>);
 
 fn parse_one(b: &[u8]) -> Option<Parsed> {
     if *b.first()? != ESC {
-        // The kitty keyboard protocol sends every key as an escape sequence,
-        // so other bytes, such as pasted text, are not keys.
-        return Some((1, None));
+        return parse_text(b);
     }
     match *b.get(1)? {
         b'[' => parse_csi(b),
-        b'_' | b'P' => parse_string(b),
-        _ => Some((1, None)),
+        b'_' | b'P' | b']' => parse_string(b),
+        ESC => Some((1, None)),
+        // Not text, such as `ESC b` from Ghostty for option+left on macOS.
+        _ => Some((2, None)),
     }
 }
 
-/// Parses an APC or DCS string, which kitty graphics and XTVERSION reply with.
+/// Parses a character outside of escape sequences. The kitty keyboard protocol
+/// sends every key as a sequence, so it was typed without a key, or pasted.
+fn parse_text(b: &[u8]) -> Option<Parsed> {
+    let len = b[0].leading_ones().max(1) as usize;
+    let text = str::from_utf8(b.get(..len)?).unwrap_or_default();
+    let Some(c) = text.chars().next().filter(|c| !c.is_control()) else {
+        return Some((1, None));
+    };
+    Some((len, Some(Input::Text(c))))
+}
+
+/// Parses an APC or DCS string, which kitty graphics and XTVERSION reply with,
+/// or an OSC string.
 fn parse_string(b: &[u8]) -> Option<Parsed> {
     let end = 2 + b[2..].iter().position(|&byte| byte == ESC)?;
     if *b.get(end + 1)? != b'\\' {
@@ -354,9 +380,11 @@ fn csi_input(prefix: Option<u8>, params: &[u8], intermediates: &[u8], fin: u8) -
         (None, [], _) => {
             let first = params.next()?;
             let number = first_number(first);
-            let mut key = match fin {
-                b'u' => kitty_code(number?),
-                b'~' => tilde_key(number?)?,
+            let mut key = match (fin, number) {
+                (b'~', Some(200)) => return Some(Input::Paste(true)),
+                (b'~', Some(201)) => return Some(Input::Paste(false)),
+                (b'~', _) => tilde_key(number?)?,
+                (b'u', _) => kitty_code(number?),
                 _ => letter_key(fin)?,
             };
             let (mods, state) = mods_and_state(params.next().unwrap_or_default());
@@ -574,8 +602,6 @@ mod tests {
             // Keypad 5 without Num Lock, in kitty and in Ghostty.
             ("\x1b[E", (Key::Other(57427), NONE, Press, None)),
             ("\x1b[57427u", (Key::Other(57427), NONE, Press, None)),
-            // Bytes outside escape sequences, such as pasted text, are not keys.
-            ("Å\r\x03\x1bb\x1b[98u", (Key::Char('b'), NONE, Press, None)),
             // An unfinished reply is abandoned when a new escape sequence starts.
             (
                 "\x1b]title\x07\x1b_Gi=1\x1b[233;3u",
@@ -601,6 +627,28 @@ mod tests {
             })
             .collect();
         assert_eq!(keys, cases.map(|(_, key)| key));
+    }
+
+    #[test]
+    fn text_is_typed_unless_pasted() {
+        // Control characters and what follows an escape are not text. Neither
+        // is pasted text, but a reply can come in the middle of it.
+        let out = parse("aÅ😀\r\x03\x1bb\x1b\x1b[200~bÅ\x1b[0n\n\x1b[201~ ".as_bytes());
+        assert_eq!(
+            out,
+            [
+                Input::Text('a'),
+                Input::Text('Å'),
+                Input::Text('😀'),
+                Input::StatusOk,
+                Input::Text(' '),
+            ]
+        );
+        // Bytes that are not UTF-8 are skipped, and end where a sequence starts.
+        assert_eq!(
+            parse(b"\x80\xc3\x1b[0n\xc3b"),
+            [Input::StatusOk, Input::Text('b')]
+        );
     }
 
     #[test]

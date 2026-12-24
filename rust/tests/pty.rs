@@ -18,7 +18,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kitbuf::{Event, Key, KeyState, Waker, Window, WindowOptions};
+use kitbuf::{Event, Key, KeyEvent, KeyState, Mods, Waker, Window, WindowOptions};
 
 /// Set for the child process, which opens the window.
 const CHILD_ENV: &str = "KITBUF_TEST_CHILD";
@@ -90,6 +90,23 @@ fn legacy_keys_are_dropped_and_batched_input_dispatched_in_order() {
             !window.is_key_down(Key::Right),
             "no release follows a legacy key"
         );
+        // Text without a key, as from an input method.
+        let key = Key::Char('é');
+        let mods = Mods {
+            shift: true,
+            ..Mods::default()
+        };
+        let (state, text) = (KeyState::Press, Some("É".into()));
+        assert_eq!(
+            next_input(&mut window),
+            Some(Event::Key(KeyEvent {
+                key,
+                mods,
+                state,
+                text
+            }))
+        );
+        assert!(!window.is_key_down(key), "no release follows this either");
         window.dialog("Continue?");
         assert_eq!(next_input(&mut window), Some(Event::Dialog { ok: true }));
         for (width, height) in [(450, 322), (350, 322)] {
@@ -126,15 +143,17 @@ fn legacy_keys_are_dropped_and_batched_input_dispatched_in_order() {
         return;
     }
     let mut replies = REPLIES;
-    // A key in the legacy encoding precedes the reply to the keyboard flags
-    // query, which the presses, their release and 'y' share a read with. The
-    // following resizes omit pixel dimensions for one axis, then both.
+    // Keys in the legacy encoding precede the reply to the keyboard flags
+    // query, which the presses, their release, an 'É' without a key, a pasted
+    // 'n' and 'y' share a read with. The following resizes omit pixel
+    // dimensions for one axis, then both.
     replies[0].1 =
-        b"\x1b[C\x1b[?0u\x1b[97u\x1b[97u\x1b[97;1:3u\x1b[57441;2u\x1b[57447;2u\x1b[57441;2:3u\x1b[57447;1:3u\x1b[121u\x1b[48;28;90;644;0t\x1b[48;28;70;0;0t\x1b[<0;0;0M\x1b[<0;-4;650m";
+        b"n\x1b[C\x1b[?0u\x1b[97u\x1b[97u\x1b[97;1:3u\x1b[57441;2u\x1b[57447;2u\x1b[57441;2:3u\x1b[57447;1:3u\xc3\x89\x1b[200~n\x1b[201~\x1b[121u\x1b[48;28;90;644;0t\x1b[48;28;70;0;0t\x1b[<0;0;0M\x1b[<0;-4;650m";
     let mut term = FakeTerminal::start_with(
         "legacy_keys_are_dropped_and_batched_input_dispatched_in_order",
         replies,
     );
+    assert!(term.wrote(0, b"\x1b[?2004h"), "ask to mark pasted text");
     term.close();
 }
 

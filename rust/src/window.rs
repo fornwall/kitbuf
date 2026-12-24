@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::input::{Event, Input, Key, KeyState, MouseEvent, Parser, RawMouse};
+use crate::input::{Event, Input, Key, KeyEvent, KeyState, Mods, MouseEvent, Parser, RawMouse};
 use crate::kitty::{self, Layout, Renderer};
 use crate::overlay::{Dialog, Overlay, Text};
 use crate::sys::{self, TermSize, Tty, Wake};
@@ -32,8 +32,8 @@ const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
 const SYNC_END: &[u8] = b"\x1b[?2026l";
 
 /// Pops the keyboard flags, restores terminal modes and leaves the alternate screen.
-const TEARDOWN: &[u8] = b"\x1b[<u\x1b[?2048l\x1b[?1004l\x1b[?1016l\x1b[?1006l\x1b[?1003l\
-\x1b]111\x1b\\\x1b[0m\x1b[2J\x1b[?7h\x1b[?25h\x1b[?1049l";
+const TEARDOWN: &[u8] = b"\x1b[<u\x1b[?2048l\x1b[?2004l\x1b[?1004l\x1b[?1016l\x1b[?1006l\
+\x1b[?1003l\x1b]111\x1b\\\x1b[0m\x1b[2J\x1b[?7h\x1b[?25h\x1b[?1049l";
 
 /// Options for [`Window::open`].
 ///
@@ -511,7 +511,7 @@ impl Window {
 
     fn handle(&mut self, input: Input) {
         let event = match input {
-            Input::Key(..) if !self.kitty_keys => return,
+            Input::Key(..) | Input::Text(_) if !self.kitty_keys => return,
             Input::Key(mut key, number) => {
                 let pressed = (key.key, number);
                 if key.state == KeyState::Release {
@@ -527,6 +527,19 @@ impl Window {
                     self.keys.push(pressed);
                 }
                 Event::Key(key)
+            }
+            Input::Text(c) => {
+                // As if typed with a key, but never held, as no release follows.
+                let lower = c.to_lowercase().next().unwrap_or(c);
+                Event::Key(KeyEvent {
+                    key: Key::Char(lower),
+                    mods: Mods {
+                        shift: lower != c,
+                        ..Mods::default()
+                    },
+                    state: KeyState::Press,
+                    text: Some(c.into()),
+                })
             }
             Input::Mouse(raw) => {
                 let event = self.map_mouse(raw);
@@ -700,13 +713,14 @@ impl Term {
         let [_, r, g, b] = background.to_be_bytes();
         let pixel_mouse = if term.pixel_mouse { "\x1b[?1016h" } else { "" };
         // Clears after a style reset, as a background color left by the shell
-        // would otherwise fill the screen, and hide the canvas. Ends by
+        // would otherwise fill the screen, and hide the canvas. Mode 2004 marks
+        // pasted text, to tell it from text typed without a key. Ends by
         // pushing keyboard flags 1 + 2 + 4 + 8 + 16 (disambiguate, releases, US
         // layout keys for ctrl+c, all keys as escapes, and text) and asking for
         // them, as the reply marks where keys start to use them.
         let setup = format!(
             "\x1b[?25l\x1b[?7l\x1b]11;rgb:{r:02x}/{g:02x}/{b:02x}\x1b\\\x1b[0m\x1b[2J\
-             \x1b[?1003h\x1b[?1006h{pixel_mouse}\x1b[?1004h\x1b[?2048h\x1b[>31u\x1b[?u"
+             \x1b[?1003h\x1b[?1006h{pixel_mouse}\x1b[?1004h\x1b[?2004h\x1b[?2048h\x1b[>31u\x1b[?u"
         );
         let queue = Arc::clone(&term.queue);
         let pace_uploads = probe.pixel_mouse.is_some() && probe.resize_reports.is_some();

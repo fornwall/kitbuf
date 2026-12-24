@@ -183,7 +183,12 @@ class Event:
             """True when the key auto-repeats while held, False when it went down."""
         @property
         def text(self) -> str | None:
-            """Text produced by this key, when available. Shift+A can produce `"A"`."""
+            """Text produced by this key, when available. Shift+A can produce `"A"`.
+
+            Text typed without a key, as with an input method or an on-screen
+            keyboard, comes as one `KeyDown` for each character, without a
+            `KeyUp`. Pasted text is ignored.
+            """
         @property
         def mods(self) -> Mods:
             """Modifiers held during the event."""
