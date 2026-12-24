@@ -31,8 +31,8 @@ const SIZE_POLL: Duration = Duration::from_millis(250);
 const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
 const SYNC_END: &[u8] = b"\x1b[?2026l";
 
-/// Restores terminal modes and leaves the alternate screen.
-const TEARDOWN: &[u8] = b"\x1b[?2048l\x1b[?1004l\x1b[?1016l\x1b[?1006l\x1b[?1003l\
+/// Pops the keyboard flags, restores terminal modes and leaves the alternate screen.
+const TEARDOWN: &[u8] = b"\x1b[<u\x1b[?2048l\x1b[?1004l\x1b[?1016l\x1b[?1006l\x1b[?1003l\
 \x1b]111\x1b\\\x1b[0m\x1b[2J\x1b[?7h\x1b[?25h\x1b[?1049l";
 
 /// Options for [`Window::open`].
@@ -914,8 +914,6 @@ impl Term {
         out.extend_from_slice(SYNC_END);
         // A delete command also cancels a chunked upload.
         kitty::delete_canvas(&mut out);
-        // Pop the keyboard flags pushed by the setup.
-        out.extend_from_slice(b"\x1b[<u");
         out.extend_from_slice(TEARDOWN);
         self.query(out, CLOSE_TIMEOUT, |_| {}).ok();
     }
