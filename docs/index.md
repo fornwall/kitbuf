@@ -13,7 +13,7 @@ to switch colors and Q to quit.
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.13"
-# dependencies = ["kitbuf==0.9.0"]
+# dependencies = ["kitbuf==0.10.0"]
 # ///
 
 from array import array
