@@ -259,6 +259,34 @@ class PackageTests(unittest.TestCase):
         expected = "Event.Wake()\nEvent.Redraw()\n" + "Event.Wake()\n" * 2 + "woken after close\n"
         self.assertEqual(run_child(self, probe), expected)
 
+    def test_calls_from_another_thread(self):
+        # While the window waits, a call from another thread tells what to do instead.
+        probe = PTY_TERMINAL + dedent(r"""
+            import select, threading, time
+
+            def call():
+                # Once the window has read this byte, which makes no event, it waits.
+                os.write(master, b"\0")
+                while select.select([slave], [], [], 0)[0]:
+                    time.sleep(0.001)
+                for method in (lambda: window.size, window.request_redraw, window.close):
+                    try:
+                        print(method())
+                    except RuntimeError as error:
+                        print(error)
+                waker.wake()
+
+            with kitbuf.Window() as window:
+                assert isinstance(next(window), kitbuf.Event.Redraw)
+                waker = window.waker()
+                threading.Thread(target=call).start()
+                print(next(window))
+                # Answer the query sent on close.
+                os.write(master, device_attributes)
+        """)
+        message = "window is in use by another thread: see Window.waker for how to wake it\n"
+        self.assertEqual(run_child(self, probe), message * 3 + "Event.Wake()\n")
+
 
 class EventTests(unittest.TestCase):
     def test_construct_events(self):

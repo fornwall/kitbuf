@@ -7,7 +7,7 @@ use std::io;
 use events::{Event, Mods};
 use kitbuf_core::{Text, Window as NativeWindow, WindowOptions};
 use pyo3::{
-    exceptions::{PyOSError, PySystemExit, PyValueError},
+    exceptions::{PyOSError, PyRuntimeError, PySystemExit, PyValueError},
     prelude::*,
 };
 
@@ -69,14 +69,24 @@ fn closed() -> PyErr {
     PyValueError::new_err("window is closed")
 }
 
-impl Window {
-    fn inner(&self) -> PyResult<&NativeWindow> {
-        self.inner.as_ref().ok_or_else(closed)
-    }
+/// The error for a call while another thread is in one, most likely waiting
+/// for events. PyO3's own message is just "Already borrowed".
+fn in_use<E>(_: E) -> PyErr {
+    PyRuntimeError::new_err(
+        "window is in use by another thread: see Window.waker for how to wake it",
+    )
+}
 
-    fn inner_mut(&mut self) -> PyResult<&mut NativeWindow> {
-        self.inner.as_mut().ok_or_else(closed)
-    }
+/// Returns what `f` reads from an open window.
+fn read<T>(slf: &Bound<'_, Window>, f: impl FnOnce(&NativeWindow) -> T) -> PyResult<T> {
+    let window = slf.try_borrow().map_err(in_use)?;
+    window.inner.as_ref().map(f).ok_or_else(closed)
+}
+
+/// Changes an open window with `f`.
+fn write(slf: &Bound<'_, Window>, f: impl FnOnce(&mut NativeWindow)) -> PyResult<()> {
+    let mut window = slf.try_borrow_mut().map_err(in_use)?;
+    window.inner.as_mut().map(f).ok_or_else(closed)
 }
 
 #[pymethods]
@@ -118,28 +128,28 @@ impl Window {
         })
     }
 
-    fn __enter__(slf: PyRef<'_, Self>) -> PyResult<PyRef<'_, Self>> {
-        slf.inner()?;
+    fn __enter__(slf: Bound<'_, Self>) -> PyResult<Bound<'_, Self>> {
+        read(&slf, |_| ())?;
         Ok(slf)
     }
 
     fn __exit__(
-        &mut self,
-        py: Python<'_>,
+        slf: &Bound<'_, Self>,
         _exc_type: &Bound<'_, PyAny>,
         _exc: &Bound<'_, PyAny>,
         _traceback: &Bound<'_, PyAny>,
-    ) {
-        self.close(py);
+    ) -> PyResult<()> {
+        Self::close(slf)
     }
 
     /// Restore the terminal. Calling this again is harmless.
-    fn close(&mut self, py: Python<'_>) {
-        let window = self.inner.take();
-        py.detach(move || drop(window));
+    fn close(slf: &Bound<'_, Self>) -> PyResult<()> {
+        let window = slf.try_borrow_mut().map_err(in_use)?.inner.take();
+        slf.py().detach(|| drop(window));
+        Ok(())
     }
 
-    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+    fn __iter__(slf: Bound<'_, Self>) -> Bound<'_, Self> {
         slf
     }
 
@@ -154,20 +164,20 @@ impl Window {
     ///
     /// Call it before the event loop. While the window waits, a call from
     /// another thread to its methods raises `RuntimeError`.
-    fn waker(&self) -> PyResult<Waker> {
-        Ok(Waker(self.inner()?.waker()))
+    fn waker(slf: &Bound<'_, Self>) -> PyResult<Waker> {
+        read(slf, |window| Waker(window.waker()))
     }
 
     /// The canvas width and height in pixels.
     #[getter]
-    fn size(&self) -> PyResult<(usize, usize)> {
-        Ok(self.inner()?.size())
+    fn size(slf: &Bound<'_, Self>) -> PyResult<(usize, usize)> {
+        read(slf, NativeWindow::size)
     }
 
     /// The terminal width and height in text cells.
     #[getter]
-    fn cells(&self) -> PyResult<(i32, i32)> {
-        Ok(self.inner()?.cells())
+    fn cells(slf: &Bound<'_, Self>) -> PyResult<(i32, i32)> {
+        read(slf, NativeWindow::cells)
     }
 
     /// The canvas pixel size in terminal pixels.
@@ -175,50 +185,48 @@ impl Window {
     /// Setting it resizes the canvas. A change in canvas dimensions produces an
     /// `Event.Resize`.
     #[getter]
-    fn scale(&self) -> PyResult<u32> {
-        Ok(self.inner()?.scale())
+    fn scale(slf: &Bound<'_, Self>) -> PyResult<u32> {
+        read(slf, NativeWindow::scale)
     }
 
     #[setter]
-    fn set_scale(&mut self, scale: i64) -> PyResult<()> {
+    fn set_scale(slf: &Bound<'_, Self>, scale: i64) -> PyResult<()> {
         let scale = positive(scale, SCALE_ERROR)?;
-        self.inner_mut()?.set_scale(scale);
-        Ok(())
+        write(slf, |window| window.set_scale(scale))
     }
 
     /// Whether the frame rate counter shows in the lower right corner.
     #[getter]
-    fn show_fps(&self) -> PyResult<bool> {
-        Ok(self.inner()?.show_fps())
+    fn show_fps(slf: &Bound<'_, Self>) -> PyResult<bool> {
+        read(slf, NativeWindow::show_fps)
     }
 
     #[setter]
-    fn set_show_fps(&mut self, show_fps: bool) -> PyResult<()> {
-        self.inner_mut()?.set_show_fps(show_fps);
-        Ok(())
+    fn set_show_fps(slf: &Bound<'_, Self>, show_fps: bool) -> PyResult<()> {
+        write(slf, |window| window.set_show_fps(show_fps))
     }
 
     /// Request an `Event.Redraw`, to show a change or the next frame of an animation.
     ///
     /// Call it on each redraw to animate. The window requests one itself when
     /// it opens and after a resize.
-    fn request_redraw(&mut self) -> PyResult<()> {
-        self.inner_mut()?.request_redraw();
-        Ok(())
+    fn request_redraw(slf: &Bound<'_, Self>) -> PyResult<()> {
+        write(slf, NativeWindow::request_redraw)
     }
 
     /// The latest pointer position in canvas pixels, or None before the first mouse event.
     #[getter]
-    fn mouse_pos(&self) -> PyResult<Option<(f32, f32)>> {
-        Ok(self.inner()?.mouse_position())
+    fn mouse_pos(slf: &Bound<'_, Self>) -> PyResult<Option<(f32, f32)>> {
+        read(slf, NativeWindow::mouse_position)
     }
 
     /// Return whether a key is held. Pass a name from `Event.KeyDown.key`.
     ///
     /// Pass a character such as `"a"` or a name such as `Keys.SHIFT`. An
     /// unknown name, including an uppercase character, raises `ValueError`.
-    fn is_key_down(&self, key: &str) -> PyResult<bool> {
-        Ok(self.inner()?.is_key_down(events::parse_key(key)?))
+    fn is_key_down(slf: &Bound<'_, Self>, key: &str) -> PyResult<bool> {
+        let key = events::parse_key(key)?;
+        read(slf, |window| window.is_key_down(key))
     }
 
     /// Overlay styled text for the next frame, starting at a zero-based cell.
@@ -232,7 +240,7 @@ impl Window {
         reason = "styles are independent keyword options"
     )]
     fn text(
-        &mut self,
+        slf: &Bound<'_, Self>,
         col: i32,
         row: i32,
         text: &str,
@@ -266,14 +274,12 @@ impl Window {
         if reverse {
             style = style.reverse();
         }
-        self.inner_mut()?.text(col, row, style);
-        Ok(())
+        write(slf, |window| window.text(col, row, style))
     }
 
     /// Show an OK / Cancel dialog. It consumes key and mouse input until answered with `Event.Dialog`.
-    fn dialog(&mut self, message: &str) -> PyResult<()> {
-        self.inner_mut()?.dialog(message);
-        Ok(())
+    fn dialog(slf: &Bound<'_, Self>, message: &str) -> PyResult<()> {
+        write(slf, |window| window.dialog(message))
     }
 
     /// Show a full frame from a C-contiguous buffer, in row order from the top left.
@@ -351,7 +357,7 @@ fn wait<T>(
 ) -> PyResult<Option<T>> {
     let py = slf.py();
     loop {
-        let mut this = slf.try_borrow_mut()?;
+        let mut this = slf.try_borrow_mut().map_err(in_use)?;
         let Some(window) = this.inner.as_mut() else {
             return Ok(None);
         };
@@ -361,7 +367,8 @@ fn wait<T>(
             // Ctrl+c and terminal failures close the native window: restore the
             // terminal now, and let later calls raise as on a closed window.
             result => {
-                this.close(py);
+                let window = this.inner.take();
+                py.detach(|| drop(window));
                 return Ok(result?);
             }
         }
