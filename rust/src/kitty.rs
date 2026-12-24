@@ -404,9 +404,15 @@ fn png(mut pixels: Vec<u32>, width: usize, mut filter: u8, other: Option<u8>) ->
     if palette.first() == Some(&SKIP) {
         transparent = vec![0];
     } else if palette.is_empty() && pixels.contains(&SKIP) {
-        // Truecolor has no color to spare, so take one that no pixel has.
-        let unused = |color: &u32| !pixels.contains(&(color | OPAQUE));
-        let color = (0..=RGB_MASK).find(unused).unwrap_or_default();
+        // Truecolor has no color to spare, so take the first that no pixel has.
+        // Some pixels are skipped, so the others cannot use up this many colors.
+        let mut used = vec![false; pixels.len()];
+        for p in &pixels {
+            if let Some(used) = used.get_mut((p ^ OPAQUE) as usize) {
+                *used = true;
+            }
+        }
+        let color = used.iter().position(|used| !used).unwrap_or_default() as u32;
         for p in pixels.iter_mut().filter(|p| **p == SKIP) {
             *p = color;
         }
